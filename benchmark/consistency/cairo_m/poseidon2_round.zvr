@@ -1,0 +1,197 @@
+// Cairo-M components/poseidon2.rs: initial linear layer and first
+// external round, not the full permutation or its two LogUp endpoints.
+
+field M31;
+
+// Constants are EXTERNAL_ROUND_CONSTS[0], extracted by prover/build.rs
+// from RC16[0] in the Cargo.lock-pinned zkhash revision 5f715d0.
+const RC0: field = 0x768bab52;
+const RC1: field = 0x70e0ab7d;
+const RC2: field = 0x3d266c8a;
+const RC3: field = 0x6da42045;
+const RC4: field = 0x600fef22;
+const RC5: field = 0x41dace6b;
+const RC6: field = 0x64f9bdd4;
+const RC7: field = 0x5d42d4fe;
+const RC8: field = 0x76b1516d;
+const RC9: field = 0x6fc9a717;
+const RC10: field = 0x70ac4fb6;
+const RC11: field = 0x00194ef6;
+const RC12: field = 0x22b644e2;
+const RC13: field = 0x1f7916d5;
+const RC14: field = 0x47581be2;
+const RC15: field = 0x2710a123;
+
+table Poseidon2Round {
+    observe_when: enabler;
+    // write_trace constructs a boolean enabler. evaluate uses it to gate
+    // constraints and interactions, but does not assert booleanity itself.
+    pub enabler: bool;
+    pub initial_state: [field; 16];
+    wit squared_state_1: [field; 16];
+    wit squared_state_2: [field; 16];
+    wit final_state: [field; 16];
+
+    gen {
+        // Padded input lanes start at zero but execute the same round.
+        for i in 0..16 { assume(enabler || initial_state[i] == 0); }
+        let state = initial_state;
+        // apply_external_round_matrix: apply_m4 per block, then add column sums.
+        for k in 0..4 {
+            let i = 4*k;
+            let t0 = state[i] + state[i+1];
+            let t02 = t0 + t0;
+            let t1 = state[i+2] + state[i+3];
+            let t12 = t1 + t1;
+            let t2 = state[i+1] + state[i+1] + t1;
+            let t3 = state[i+3] + state[i+3] + t0;
+            let t4 = t12 + t12 + t3;
+            let t5 = t02 + t02 + t2;
+            let t6 = t3 + t5;
+            let t7 = t2 + t4;
+            state[i] = t6;
+            state[i+1] = t5;
+            state[i+2] = t7;
+            state[i+3] = t4;
+        }
+        for j in 0..4 {
+            let sum = state[j] + state[j+4] + state[j+8] + state[j+12];
+            for k in 0..4 { state[4*k+j] = state[4*k+j] + sum; }
+        }
+
+        // Add EXTERNAL_ROUND_CONSTS[0] after the initial linear layer.
+        state[0] = state[0] + RC0;
+        state[1] = state[1] + RC1;
+        state[2] = state[2] + RC2;
+        state[3] = state[3] + RC3;
+        state[4] = state[4] + RC4;
+        state[5] = state[5] + RC5;
+        state[6] = state[6] + RC6;
+        state[7] = state[7] + RC7;
+        state[8] = state[8] + RC8;
+        state[9] = state[9] + RC9;
+        state[10] = state[10] + RC10;
+        state[11] = state[11] + RC11;
+        state[12] = state[12] + RC12;
+        state[13] = state[13] + RC13;
+        state[14] = state[14] + RC14;
+        state[15] = state[15] + RC15;
+        let round_input = state;
+        for i in 0..16 {
+            squared_state_1[i] = state[i]*state[i];
+            state[i] = squared_state_1[i];
+        }
+        for i in 0..16 {
+            squared_state_2[i] = state[i]*state[i];
+            state[i] = squared_state_2[i];
+        }
+        for i in 0..16 { state[i] = state[i]*round_input[i]; }
+        // apply_external_round_matrix: apply_m4 per block, then add column sums.
+        for k in 0..4 {
+            let i = 4*k;
+            let t0 = state[i] + state[i+1];
+            let t02 = t0 + t0;
+            let t1 = state[i+2] + state[i+3];
+            let t12 = t1 + t1;
+            let t2 = state[i+1] + state[i+1] + t1;
+            let t3 = state[i+3] + state[i+3] + t0;
+            let t4 = t12 + t12 + t3;
+            let t5 = t02 + t02 + t2;
+            let t6 = t3 + t5;
+            let t7 = t2 + t4;
+            state[i] = t6;
+            state[i+1] = t5;
+            state[i+2] = t7;
+            state[i+3] = t4;
+        }
+        for j in 0..4 {
+            let sum = state[j] + state[j+4] + state[j+8] + state[j+12];
+            for k in 0..4 { state[4*k+j] = state[4*k+j] + sum; }
+        }
+        for i in 0..16 {
+            final_state[i] = state[i];
+        }
+    }
+
+    constraints {
+        let state = initial_state;
+        // apply_external_round_matrix: apply_m4 per block, then add column sums.
+        for k in 0..4 {
+            let i = 4*k;
+            let t0 = state[i] + state[i+1];
+            let t02 = t0 + t0;
+            let t1 = state[i+2] + state[i+3];
+            let t12 = t1 + t1;
+            let t2 = state[i+1] + state[i+1] + t1;
+            let t3 = state[i+3] + state[i+3] + t0;
+            let t4 = t12 + t12 + t3;
+            let t5 = t02 + t02 + t2;
+            let t6 = t3 + t5;
+            let t7 = t2 + t4;
+            state[i] = t6;
+            state[i+1] = t5;
+            state[i+2] = t7;
+            state[i+3] = t4;
+        }
+        for j in 0..4 {
+            let sum = state[j] + state[j+4] + state[j+8] + state[j+12];
+            for k in 0..4 { state[4*k+j] = state[4*k+j] + sum; }
+        }
+
+        // Add EXTERNAL_ROUND_CONSTS[0] after the initial linear layer.
+        state[0] = state[0] + RC0;
+        state[1] = state[1] + RC1;
+        state[2] = state[2] + RC2;
+        state[3] = state[3] + RC3;
+        state[4] = state[4] + RC4;
+        state[5] = state[5] + RC5;
+        state[6] = state[6] + RC6;
+        state[7] = state[7] + RC7;
+        state[8] = state[8] + RC8;
+        state[9] = state[9] + RC9;
+        state[10] = state[10] + RC10;
+        state[11] = state[11] + RC11;
+        state[12] = state[12] + RC12;
+        state[13] = state[13] + RC13;
+        state[14] = state[14] + RC14;
+        state[15] = state[15] + RC15;
+        let round_input = state;
+        for i in 0..16 {
+            assert_zero(enabler*(state[i]*state[i] - squared_state_1[i]));
+            state[i] = squared_state_1[i];
+        }
+        for i in 0..16 {
+            assert_zero(enabler*(state[i]*state[i] - squared_state_2[i]));
+            state[i] = squared_state_2[i];
+        }
+        for i in 0..16 { state[i] = state[i]*round_input[i]; }
+        // apply_external_round_matrix: apply_m4 per block, then add column sums.
+        for k in 0..4 {
+            let i = 4*k;
+            let t0 = state[i] + state[i+1];
+            let t02 = t0 + t0;
+            let t1 = state[i+2] + state[i+3];
+            let t12 = t1 + t1;
+            let t2 = state[i+1] + state[i+1] + t1;
+            let t3 = state[i+3] + state[i+3] + t0;
+            let t4 = t12 + t12 + t3;
+            let t5 = t02 + t02 + t2;
+            let t6 = t3 + t5;
+            let t7 = t2 + t4;
+            state[i] = t6;
+            state[i+1] = t5;
+            state[i+2] = t7;
+            state[i+3] = t4;
+        }
+        for j in 0..4 {
+            let sum = state[j] + state[j+4] + state[j+8] + state[j+12];
+            for k in 0..4 { state[4*k+j] = state[4*k+j] + sum; }
+        }
+        for i in 0..16 {
+            assert_zero(enabler*(state[i] - final_state[i]));
+        }
+    }
+
+}
+
+verify { mode: both; solver: z3_nia; }

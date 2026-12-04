@@ -1,0 +1,132 @@
+// Ziren-V2 alu/sll/mod.rs.
+// One ALU row; fetch, access history, and CPU chaining are outside this cut.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+
+table ShiftLeft {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub dest_is_zero: bool;
+    wit a: [field; 4];
+    wit c_least_sig_byte: [field; 8];
+    wit shift_by_n_bits: [field; 8];
+    wit bit_shift_multiplier: field;
+    wit bit_shift_result: [field; 4];
+    wit bit_shift_result_carry: [field; 4];
+    wit shift_by_n_bytes: [field; 4];
+
+    gen {
+        if is_real == 0 {
+            assume(dest_is_zero == 0);
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                a[i] = 0;
+            }
+            bit_shift_multiplier = 1;
+            for i in 0..8 { c_least_sig_byte[i] = 0; }
+            for k in 0..8 {
+                if k == 0 { shift_by_n_bits[k] = 1; } else { shift_by_n_bits[k] = 0; }
+            }
+            for j in 0..4 {
+                if j == 0 { shift_by_n_bytes[j] = 1; } else { shift_by_n_bytes[j] = 0; }
+                bit_shift_result[j] = 0;
+                bit_shift_result_carry[j] = 0;
+            }
+        } else {
+            let power: int = 1;
+            for k in 0..8 {
+                c_least_sig_byte[k] = mod_p(int(c[0]) / power % 2);
+                power = 2*power;
+            }
+            let bit_count: int = int(c[0]) % 8;
+            let byte_count: int = (int(c[0]) % 32) / 8;
+            let multiplier: int = 1;
+            power = 1;
+            for k in 0..8 {
+                if k == bit_count { multiplier = power; }
+                if k == bit_count { shift_by_n_bits[k] = 1; } else { shift_by_n_bits[k] = 0; }
+                power = 2*power;
+            }
+            bit_shift_multiplier = mod_p(multiplier);
+            let carry: int = 0;
+            for i in 0..4 {
+                let x: int = int(b[i])*multiplier + carry;
+                carry = x / 256;
+                bit_shift_result[i] = mod_p(x % 256);
+                bit_shift_result_carry[i] = mod_p(carry);
+            }
+            for j in 0..4 {
+                if byte_count == j { shift_by_n_bytes[j] = 1; } else { shift_by_n_bytes[j] = 0; }
+            }
+            for i in 0..4 {
+                a[i] = 0;
+                for j in 0..4 {
+                    if i >= j {
+                        if j == byte_count && dest_is_zero == 0 { a[i] = bit_shift_result[i-j]; }
+                    }
+                }
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        let c_sum: field = 0;
+        let power: int = 1;
+        for k in 0..8 {
+            assert_bool(c_least_sig_byte[k]);
+            c_sum = c_sum + power*c_least_sig_byte[k];
+            power = 2*power;
+        }
+        assert_eq(c_sum, mod_p(int(c[0])));
+        let num_bits: field = c_least_sig_byte[0] + 2*c_least_sig_byte[1] + 4*c_least_sig_byte[2];
+        let bit_sum: field = 0;
+        let bit_power: int = 1;
+        for k in 0..8 {
+            assert_bool(shift_by_n_bits[k]);
+            bit_sum = bit_sum + shift_by_n_bits[k];
+            when shift_by_n_bits[k] {
+                assert_eq(num_bits, k);
+                assert_eq(bit_shift_multiplier, bit_power);
+            }
+            bit_power = 2*bit_power;
+        }
+        assert_eq(bit_sum, 1);
+
+        let prev_carry: field = 0;
+        for i in 0..4 {
+            assert_eq(bit_shift_result[i], mod_p(int(b[i]))*bit_shift_multiplier
+                - 256*bit_shift_result_carry[i] + prev_carry);
+            prev_carry = bit_shift_result_carry[i];
+            when is_real == 1 {
+                lookup U8(bit_shift_result[i]);
+                lookup U8(bit_shift_result_carry[i]);
+            }
+        }
+        let num_bytes: field = c_least_sig_byte[3] + 2*c_least_sig_byte[4];
+        let byte_sum: field = 0;
+        let not_a0: field = 1 - mod_p(int(dest_is_zero));
+        for j in 0..4 {
+            assert_bool(shift_by_n_bytes[j]);
+            byte_sum = byte_sum + shift_by_n_bytes[j];
+            when shift_by_n_bytes[j] {
+                assert_eq(num_bytes, j);
+                for i in 0..4 {
+                    if i < j { assert_zero(a[i]); }
+                    else { assert_eq(a[i], not_a0*bit_shift_result[i-j]); }
+                }
+            }
+        }
+        assert_eq(byte_sum, 1);
+        for i in 0..4 {
+            when is_real == 1 { lookup U8(a[i]); }
+            when dest_is_zero == 1 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

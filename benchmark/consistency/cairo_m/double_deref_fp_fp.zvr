@@ -1,0 +1,198 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/double_deref_fp_fp.rs
+
+field M31;
+
+const RET_OPCODE: field = 11;
+const STORE_DOUBLE_DEREF_FP_FP: field = 42;
+const STORE_TO_DOUBLE_DEREF_FP_FP: field = 45;
+const delta_inv: field = 1431655765;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table DoubleDerefFpFp {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub off0: field;
+    pub off1: field;
+    pub off2: field;
+    pub val0: field;
+    pub prev_clock0: field;
+    pub val1: field;
+    pub prev_clock1: field;
+    pub val2: field;
+    pub prev_clock2: field;
+    pub prev_val3: field;
+    pub prev_clock3: field;
+
+    pub opcode_word: field;
+    wit opcode_constant: field;
+    wit addr2: field;
+    wit addr3: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_op0_addr: field;
+    aux out_op0_clk: field;
+    aux out_op0_v0: field;
+    aux out_op0_v1: field;
+    aux out_op0_v2: field;
+    aux out_op0_v3: field;
+
+    aux out_op1_addr: field;
+    aux out_op1_clk: field;
+    aux out_op1_v0: field;
+    aux out_op1_v1: field;
+    aux out_op1_v2: field;
+    aux out_op1_v3: field;
+
+    aux out_src_addr: field;
+    aux out_src_clk: field;
+    aux out_src_v0: field;
+    aux out_src_v1: field;
+    aux out_src_v2: field;
+    aux out_src_v3: field;
+
+    aux out_dst_addr: field;
+    aux out_dst_clk: field;
+    aux out_dst_v0: field;
+    aux out_dst_v1: field;
+    aux out_dst_v2: field;
+    aux out_dst_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - prev_clock0 - active) < 1048576);
+        assume(int(clock - prev_clock1 - active) < 1048576);
+        assume(int(clock - prev_clock2 - active) < 1048576);
+        assume(int(clock - prev_clock3 - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && off0 == 0 && off1 == 0);
+            assume(off2 == 0 && val0 == 0 && prev_clock0 == 0);
+            assume(val1 == 0 && prev_clock1 == 0 && val2 == 0);
+            assume(prev_clock2 == 0 && prev_val3 == 0 && prev_clock3 == 0);
+            assume(opcode_word == RET_OPCODE);
+        }
+        if enabler == 1 { assume(opcode_word == STORE_DOUBLE_DEREF_FP_FP || opcode_word == STORE_TO_DOUBLE_DEREF_FP_FP); }
+
+        opcode_constant = opcode_word;
+        if opcode_word == RET_OPCODE { opcode_constant = STORE_DOUBLE_DEREF_FP_FP; }
+        let write_lhs: field = (opcode_constant - STORE_DOUBLE_DEREF_FP_FP) * delta_inv;
+        addr2 = write_lhs * (fp + off2) + (1 - write_lhs) * (val0 + val1);
+        addr3 = write_lhs * (val0 + val1) + (1 - write_lhs) * (fp + off2);
+
+        // Populate the boundary sinks from the component sends.
+        out_next_pc = pc + 1;
+        out_next_fp = fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = opcode_constant;
+        out_inst_v1 = off0;
+        out_inst_v2 = off1;
+        out_inst_v3 = off2;
+
+        out_op0_addr = fp + off0;
+        out_op0_clk = clock;
+        out_op0_v0 = val0;
+        out_op0_v1 = 0;
+        out_op0_v2 = 0;
+        out_op0_v3 = 0;
+
+        out_op1_addr = fp + off1;
+        out_op1_clk = clock;
+        out_op1_v0 = val1;
+        out_op1_v1 = 0;
+        out_op1_v2 = 0;
+        out_op1_v3 = 0;
+
+        out_src_addr = addr2;
+        out_src_clk = clock;
+        out_src_v0 = val2;
+        out_src_v1 = 0;
+        out_src_v2 = 0;
+        out_src_v3 = 0;
+
+        out_dst_addr = addr3;
+        out_dst_clk = clock;
+        out_dst_v0 = val2;
+        out_dst_v1 = 0;
+        out_dst_v2 = 0;
+        out_dst_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        let write_lhs: field = (opcode_constant - STORE_DOUBLE_DEREF_FP_FP) * delta_inv;
+        assert_zero(active * (1 - active));
+        assert_zero(write_lhs * (1 - write_lhs));
+        assert_zero(active * (addr2 - write_lhs * (fp + off2) - (1 - write_lhs) * (val0 + val1)));
+        assert_zero(active * (addr3 - write_lhs * (val0 + val1) - (1 - write_lhs) * (fp + off2)));
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(pc + 1, fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, opcode_constant, off0, off1, off2; active);
+        send MemoryBus(pc, clock, opcode_constant, off0, off1, off2; active);
+        receive MemoryBus(fp + off0, prev_clock0, val0, 0, 0, 0; active);
+        send MemoryBus(fp + off0, clock, val0, 0, 0, 0; active);
+        receive MemoryBus(fp + off1, prev_clock1, val1, 0, 0, 0; active);
+        send MemoryBus(fp + off1, clock, val1, 0, 0, 0; active);
+        receive MemoryBus(addr2, prev_clock2, val2, 0, 0, 0; active);
+        send MemoryBus(addr2, clock, val2, 0, 0, 0; active);
+        receive MemoryBus(addr3, prev_clock3, prev_val3, 0, 0, 0; active);
+        send MemoryBus(addr3, clock, val2, 0, 0, 0; active);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - prev_clock0 - active);
+        lookup RangeCheck20(clock - prev_clock1 - active);
+        lookup RangeCheck20(clock - prev_clock2 - active);
+        lookup RangeCheck20(clock - prev_clock3 - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        // Derive incoming read addresses from public inputs only.
+        let generated_opcode: field = opcode_word;
+        if opcode_word == RET_OPCODE { generated_opcode = STORE_DOUBLE_DEREF_FP_FP; }
+        let generated_lhs: field = (generated_opcode - STORE_DOUBLE_DEREF_FP_FP) * delta_inv;
+        let generated_addr2: field = generated_lhs * (fp + off2) + (1 - generated_lhs) * (val0 + val1);
+        let generated_addr3: field = generated_lhs * (val0 + val1) + (1 - generated_lhs) * (fp + off2);
+
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, generated_opcode, off0, off1, off2; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp + off0, prev_clock0, val0, 0, 0, 0; active);
+        receive MemoryBus(out_op0_addr, out_op0_clk, out_op0_v0, out_op0_v1, out_op0_v2, out_op0_v3; active);
+        send MemoryBus(fp + off1, prev_clock1, val1, 0, 0, 0; active);
+        receive MemoryBus(out_op1_addr, out_op1_clk, out_op1_v0, out_op1_v1, out_op1_v2, out_op1_v3; active);
+        send MemoryBus(generated_addr2, prev_clock2, val2, 0, 0, 0; active);
+        receive MemoryBus(out_src_addr, out_src_clk, out_src_v0, out_src_v1, out_src_v2, out_src_v3; active);
+        send MemoryBus(generated_addr3, prev_clock3, prev_val3, 0, 0, 0; active);
+        receive MemoryBus(out_dst_addr, out_dst_clk, out_dst_v0, out_dst_v1, out_dst_v2, out_dst_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,136 @@
+// Cairo-M components/opcodes/u32_store_lt_fp_fp.rs: write_trace and evaluate.
+// Expected: symbolic enabler, pc, fp, clk, offsets, and 2x16-bit operands agree across gen and constraints.
+
+field M31;
+
+const OPCODE: field = 28;
+const W: int = 65536;
+
+public table RangeCheck16(x: field) { predicate: range_u16(x); }
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clk: field);
+bus MemoryBus(addr: field, clk: field, v0: field, v1: field, v2: field, v3: field);
+
+table U32StoreLt {
+    rows: 1;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clk: field;
+    pub off0: field;
+    pub off1: field;
+    pub off2: field;
+    pub a: [field; 2];
+    pub b: [field; 2];
+    // Instruction, two limbs of each source, then destination.
+    pub prev_clock: [field; 6];
+    pub old_dst: field;
+
+    aux out_registers: [field; 3];
+    aux out_inst: [field; 6];
+    // Two consecutive six-field tuples per source.
+    aux out_a: [field; 12];
+    aux out_b: [field; 12];
+    aux out_dst: [field; 6];
+    wit borrow: [field; 2];
+
+    gen {
+        if enabler == 1 {
+            for i in 0..6 {
+                let gap: int = int(clk) - int(prev_clock[i]);
+                assume(1 <= gap && gap <= 1048576);
+            }
+            for i in 0..2 {
+                assume(int(a[i]) < W);
+                assume(int(b[i]) < W);
+            }
+        } else {
+            assume(pc == 0 && fp == 0 && clk == 0 && off0 == 0 && off1 == 0 && off2 == 0);
+            assume(a[0] == 0 && a[1] == 0 && b[0] == 0 && b[1] == 0 && old_dst == 0);
+            for i in 0..6 { assume(prev_clock[i] == 0); }
+        }
+
+        borrow[0] = int(b[0]) < int(a[0]) + int(enabler);
+        borrow[1] = int(b[1]) < int(a[1]) + int(borrow[0]);
+
+        out_registers[0] = pc + 1;
+        out_registers[1] = fp;
+        out_registers[2] = clk + 1;
+        out_inst[0] = pc;
+        out_inst[1] = clk;
+        out_inst[2] = OPCODE;
+        out_inst[3] = off0;
+        out_inst[4] = off1;
+        out_inst[5] = off2;
+        for i in 0..2 {
+            out_a[6 * i] = fp + off0 + i;
+            out_a[6 * i + 1] = clk;
+            out_a[6 * i + 2] = a[i];
+            out_b[6 * i] = fp + off1 + i;
+            out_b[6 * i + 1] = clk;
+            out_b[6 * i + 2] = b[i];
+            for j in 3..6 {
+                out_a[6 * i + j] = 0;
+                out_b[6 * i + j] = 0;
+            }
+        }
+        out_dst[0] = fp + off2;
+        out_dst[1] = clk;
+        out_dst[2] = 1 - borrow[1];
+        for i in 3..6 { out_dst[i] = 0; }
+    }
+
+    constraints {
+        assert_bool(enabler);
+        let active: field = mod_p(int(enabler));
+        for i in 0..2 {
+            assert_bool(borrow[i]);
+            lookup RangeCheck16(a[i]);
+            lookup RangeCheck16(b[i]);
+        }
+        lookup RangeCheck16(b[0] - active + W * borrow[0] - a[0]);
+        lookup RangeCheck16(b[1] - borrow[0] + W * borrow[1] - a[1]);
+
+        receive Registers(pc, fp, clk; active);
+        send Registers(pc + 1, fp, clk + 1; active);
+
+        receive MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        send MemoryBus(pc, clk, OPCODE, off0, off1, off2; active);
+
+        for i in 0..2 {
+            receive MemoryBus(fp + off0 + i, prev_clock[1 + i], a[i], 0, 0, 0; active);
+            send MemoryBus(fp + off0 + i, clk, a[i], 0, 0, 0; active);
+            receive MemoryBus(fp + off1 + i, prev_clock[3 + i], b[i], 0, 0, 0; active);
+            send MemoryBus(fp + off1 + i, clk, b[i], 0, 0, 0; active);
+        }
+
+        receive MemoryBus(fp + off2, prev_clock[5], old_dst, 0, 0, 0; active);
+        send MemoryBus(fp + off2, clk, 1 - borrow[1], 0, 0, 0; active);
+
+        for i in 0..6 {
+            lookup RangeCheck20(clk - prev_clock[i] - active);
+        }
+
+        // Supply inbound tuples and absorb the component sends in free aux sinks.
+        send Registers(pc, fp, clk; active);
+        receive Registers(out_registers[0], out_registers[1], out_registers[2]; active);
+        send MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        receive MemoryBus(out_inst[0], out_inst[1], out_inst[2], out_inst[3], out_inst[4], out_inst[5]; active);
+        for i in 0..2 {
+            send MemoryBus(fp + off0 + i, prev_clock[1 + i], a[i], 0, 0, 0; active);
+            receive MemoryBus(out_a[6 * i], out_a[6 * i + 1], out_a[6 * i + 2],
+                              out_a[6 * i + 3], out_a[6 * i + 4], out_a[6 * i + 5]; active);
+            send MemoryBus(fp + off1 + i, prev_clock[3 + i], b[i], 0, 0, 0; active);
+            receive MemoryBus(out_b[6 * i], out_b[6 * i + 1], out_b[6 * i + 2],
+                              out_b[6 * i + 3], out_b[6 * i + 4], out_b[6 * i + 5]; active);
+        }
+        send MemoryBus(fp + off2, prev_clock[5], old_dst, 0, 0, 0; active);
+        receive MemoryBus(out_dst[0], out_dst[1], out_dst[2], out_dst[3], out_dst[4], out_dst[5]; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,105 @@
+// tools/pico/vm/src/chips/chips/byte/{columns,constraints,traces,utils}.rs
+// One symbolic preprocessed row; counts are the sums of input events routed to its row index.
+field KoalaBear;
+
+bus ByteAnd(a1: field, a2: field, b: field, c: field);
+bus ByteOr(a1: field, a2: field, b: field, c: field);
+bus ByteXor(a1: field, a2: field, b: field, c: field);
+bus ByteSll(a1: field, a2: field, b: field, c: field);
+bus ByteShrCarry(a1: field, a2: field, b: field, c: field);
+bus ByteLtu(a1: field, a2: field, b: field, c: field);
+bus ByteMsb(a1: field, a2: field, b: field, c: field);
+bus ByteU8Range(a1: field, a2: field, b: field, c: field);
+bus ByteU16Range(a1: field, a2: field, b: field, c: field);
+bus ByteBitRange(a1: field, a2: field, b: field, c: field);
+
+table ByteTable {
+    rows: 1;
+    pub row_index: field;
+    pub counts: [field; 10];
+    pub b: u8;
+    pub c: u8;
+    pub prep: [field; 12];
+    wit multiplicity: [field; 10];
+
+    gen {
+        for i in 0..10 { multiplicity[i] = 0; }
+        assume(int(row_index) < 131072);
+        if int(row_index) < 65536 {
+            assume(int(row_index) == 256*int(b) + int(c));
+            for i in 0..10 { multiplicity[i] = counts[i]; }
+        } else {
+            assume(b == 0 && c == 0);
+            if int(row_index) > 65536 { multiplicity[9] = counts[9]; }
+        }
+        let and_val: int = 0;
+        let or_val: int = 0;
+        let xor_val: int = 0;
+        let w = 1;
+        for i in 0..8 {
+            let x = (int(b) / w) % 2;
+            let y = (int(c) / w) % 2;
+            and_val = and_val + w*x*y;
+            or_val = or_val + w*(x+y-x*y);
+            xor_val = xor_val + w*(x+y-2*x*y);
+            w = 2*w;
+        }
+        let shift = int(c) % 8;
+        let scale = 1;
+        w = 1;
+        for i in 0..8 {
+            if shift == i { scale = w; }
+            w = 2*w;
+        }
+        assume(prep[0] == mod_p(b) && prep[1] == mod_p(c));
+        assume(prep[2] == mod_p(and_val) && prep[3] == mod_p(or_val) && prep[4] == mod_p(xor_val));
+        assume(prep[5] == mod_p((int(b)*scale) % 256));
+        assume(prep[6] == mod_p(int(b) / scale) && prep[7] == mod_p(int(b) % scale));
+        assume(int(prep[8]) == (b < c) && int(prep[9]) == int(b) / 128);
+        if int(row_index) < 65536 {
+            assume(prep[10] == row_index && prep[11] == 16);
+        } else {
+            if row_index == 65536 {
+                assume(prep[10] == 0 && prep[11] == 0);
+            } else {
+                w = 1;
+                for i in 0..16 {
+                    if int(row_index) >= 65536+w && int(row_index) < 65536+2*w {
+                        assume(int(prep[10]) == int(row_index)-65536-w && int(prep[11]) == i);
+                    }
+                    w = 2*w;
+                }
+            }
+        }
+    }
+
+    constraints {
+        let expected = counts;
+        if int(row_index) >= 65536 {
+            for i in 0..9 { expected[i] = 0; }
+            if row_index == 65536 { expected[9] = 0; }
+        }
+        receive ByteAnd(prep[2], 0, prep[0], prep[1]; multiplicity[0]);
+        send ByteAnd(prep[2], 0, prep[0], prep[1]; expected[0]);
+        receive ByteOr(prep[3], 0, prep[0], prep[1]; multiplicity[1]);
+        send ByteOr(prep[3], 0, prep[0], prep[1]; expected[1]);
+        receive ByteXor(prep[4], 0, prep[0], prep[1]; multiplicity[2]);
+        send ByteXor(prep[4], 0, prep[0], prep[1]; expected[2]);
+        receive ByteSll(prep[5], 0, prep[0], prep[1]; multiplicity[3]);
+        send ByteSll(prep[5], 0, prep[0], prep[1]; expected[3]);
+        receive ByteShrCarry(prep[6], prep[7], prep[0], prep[1]; multiplicity[4]);
+        send ByteShrCarry(prep[6], prep[7], prep[0], prep[1]; expected[4]);
+        receive ByteLtu(prep[8], 0, prep[0], prep[1]; multiplicity[5]);
+        send ByteLtu(prep[8], 0, prep[0], prep[1]; expected[5]);
+        receive ByteMsb(prep[9], 0, prep[0], 0; multiplicity[6]);
+        send ByteMsb(prep[9], 0, prep[0], 0; expected[6]);
+        receive ByteU8Range(0, 0, prep[0], prep[1]; multiplicity[7]);
+        send ByteU8Range(0, 0, prep[0], prep[1]; expected[7]);
+        receive ByteU16Range(prep[10], 0, 0, 0; multiplicity[8]);
+        send ByteU16Range(prep[10], 0, 0, 0; expected[8]);
+        receive ByteBitRange(prep[10], 0, prep[11], 0; multiplicity[9]);
+        send ByteBitRange(prep[10], 0, prep[11], 0; expected[9]);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

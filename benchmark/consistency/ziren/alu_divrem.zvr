@@ -1,0 +1,472 @@
+// Ziren-V2 alu/divrem/mod.rs; operations/{add,is_equal_word,is_zero_word,is_zero,lt,mul_operation}.rs.
+// One ALU row; fetch, access history, and CPU chaining are outside this cut.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table ByteMsb(bit: field, byte: field) {
+    predicate: range_u8(byte) && int(bit) == int(byte) / 128;
+}
+public table Mask7(masked: field, byte: field) {
+    predicate: range_u8(byte) && int(masked) == int(byte) % 128;
+}
+public table ByteLtu(lt: field, b: field, c: field) {
+    predicate: range_u8(b) && range_u8(c)
+        && ((lt == 1 && int(b) < int(c)) || (lt == 0 && int(b) >= int(c)));
+}
+
+table DivRem {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_div: bool;
+    pub is_divu: bool;
+    pub is_mod: bool;
+    pub is_modu: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub dest_is_zero: bool;
+    wit a: [field; 4];
+    wit quotient: [field; 4];
+    wit remainder: [field; 4];
+    wit abs_remainder: [field; 4];
+    wit abs_c: [field; 4];
+    wit max_abs_c_or_1: [field; 4];
+    wit carry: [field; 8];
+    wit b_msb: field;
+    wit c_msb: field;
+    wit rem_msb: field;
+    wit b_neg: field;
+    wit c_neg: field;
+    wit rem_neg: field;
+    wit is_overflow: field;
+    wit remainder_check_multiplicity: field;
+    // The AddOperation values are scratch when the corresponding sign gate is off.
+    aux neg_c_add_value: [field; 4];
+    aux neg_rem_add_value: [field; 4];
+    // The HI access value is scratch on MOD/MODU rows.
+    aux hi_access_value: [field; 4];
+    wit mul_b_msb: field;
+    wit mul_c_msb: field;
+    wit b_sign_extend: field;
+    wit c_sign_extend: field;
+    wit product: [field; 8];
+    wit mul_carry: [field; 8];
+    // IsZeroOperation inverses are free on zero limbs.
+    aux is_c_0_inverse: [field; 4];
+    aux is_overflow_b_inverse: [field; 4];
+    aux is_overflow_c_inverse: [field; 4];
+    wit is_c_0_byte: [field; 4];
+    wit is_c_0_lower: field;
+    wit is_c_0_upper: field;
+    wit is_c_0_result: field;
+    wit is_overflow_b_byte: [field; 4];
+    wit is_overflow_b_lower: field;
+    wit is_overflow_b_upper: field;
+    wit is_overflow_b_result: field;
+    wit is_overflow_c_byte: [field; 4];
+    wit is_overflow_c_lower: field;
+    wit is_overflow_c_upper: field;
+    wit is_overflow_c_result: field;
+    // Remainder comparison gadget columns; dormant when remainder_check_multiplicity == 0.
+    aux rem_check_b_masked: field;
+    aux rem_check_c_masked: field;
+    aux rem_check_msb_b: field;
+    aux rem_check_msb_c: field;
+    aux rem_check_bit_b: field;
+    aux rem_check_bit_c: field;
+    aux rem_check_is_sign_eq: field;
+    aux rem_check_is_comp_eq: field;
+    aux rem_check_sltu: field;
+    aux rem_check_lt: field;
+    aux rem_check_byte_flags: [field; 4];
+    aux rem_check_comparison_bytes: [field; 2];
+    // Inverse of the differing comparison bytes; free on equality.
+    aux rem_check_not_eq_inv: field;
+
+    gen {
+        assume(int(is_div) + int(is_divu) + int(is_mod) + int(is_modu) == int(is_real));
+        if is_real == 0 {
+            assume(dest_is_zero == 0);
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                a[i] = 0;
+            }
+            for i in 0..4 {
+                quotient[i] = 0;
+                remainder[i] = 0;
+                abs_remainder[i] = 0;
+                abs_c[i] = 0;
+                max_abs_c_or_1[i] = 0;
+                neg_c_add_value[i] = 0;
+                neg_rem_add_value[i] = 0;
+                hi_access_value[i] = 0;
+            }
+            for i in 0..8 { carry[i] = 0; }
+            b_msb = 0;
+            c_msb = 0;
+            rem_msb = 0;
+            b_neg = 0;
+            c_neg = 0;
+            rem_neg = 0;
+            is_overflow = 0;
+            remainder_check_multiplicity = 0;
+            mul_b_msb = 0;
+            mul_c_msb = 0;
+            b_sign_extend = 0;
+            c_sign_extend = 0;
+            for i in 0..8 {
+                product[i] = 0;
+                mul_carry[i] = 0;
+            }
+            is_c_0_lower = 0;
+            is_c_0_upper = 0;
+            is_c_0_result = 0;
+            for i in 0..4 { is_c_0_byte[i] = 0; is_c_0_inverse[i] = 0; }
+            is_overflow_b_lower = 0;
+            is_overflow_b_upper = 0;
+            is_overflow_b_result = 0;
+            for i in 0..4 { is_overflow_b_byte[i] = 0; is_overflow_b_inverse[i] = 0; }
+            is_overflow_c_lower = 0;
+            is_overflow_c_upper = 0;
+            is_overflow_c_result = 0;
+            for i in 0..4 { is_overflow_c_byte[i] = 0; is_overflow_c_inverse[i] = 0; }
+            rem_check_b_masked = 0;
+            rem_check_c_masked = 0;
+            rem_check_msb_b = 0;
+            rem_check_msb_c = 0;
+            rem_check_bit_b = 0;
+            rem_check_bit_c = 0;
+            rem_check_is_sign_eq = 0;
+            rem_check_is_comp_eq = 0;
+            rem_check_sltu = 0;
+            rem_check_not_eq_inv = 0;
+            rem_check_lt = 0;
+            for i in 0..4 { rem_check_byte_flags[i] = 0; }
+            for i in 0..2 { rem_check_comparison_bytes[i] = 0; }
+        } else {
+            let b_word: int = int(b[0]) + 256*int(b[1]) + 65536*int(b[2]) + 16777216*int(b[3]);
+            let c_word: int = int(c[0]) + 256*int(c[1]) + 65536*int(c[2]) + 16777216*int(c[3]);
+            assume(c_word != 0);
+            let signed_op: field = mod_p(int(is_div) + int(is_mod));
+            b_msb = mod_p(int(b[3]) / 128);
+            c_msb = mod_p(int(c[3]) / 128);
+            b_neg = b_msb*signed_op;
+            c_neg = c_msb*signed_op;
+            let b_abs: int = b_word;
+            let c_abs: int = c_word;
+            if b_neg == 1 { b_abs = 4294967296 - b_word; }
+            if c_neg == 1 { c_abs = 4294967296 - c_word; }
+            let q: int = b_abs / c_abs;
+            let r_abs: int = b_abs % c_abs;
+            if b_neg != c_neg { q = -q; }
+            let r: int = r_abs;
+            if b_neg == 1 { r = -r; }
+            let max_c: int = c_abs;
+            if c_abs < 1 { max_c = 1; }
+            let power: int = 1;
+            for i in 0..4 {
+                quotient[i] = mod_p(q / power % 256);
+                remainder[i] = mod_p(r / power % 256);
+                abs_remainder[i] = mod_p(r_abs / power % 256);
+                abs_c[i] = mod_p(c_abs / power % 256);
+                max_abs_c_or_1[i] = mod_p(max_c / power % 256);
+                neg_c_add_value[i] = 0;
+                neg_rem_add_value[i] = 0;
+                hi_access_value[i] = 0;
+                if is_div == 1 || is_divu == 1 { hi_access_value[i] = remainder[i]; }
+                a[i] = 0;
+                if dest_is_zero == 0 {
+                    if is_div == 1 || is_divu == 1 { a[i] = quotient[i]; }
+                    else { a[i] = remainder[i]; }
+                }
+                power = power*256;
+            }
+            rem_msb = mod_p(int(remainder[3]) / 128);
+            rem_neg = rem_msb*signed_op;
+            for i in 0..4 {
+                let overflow_b_byte: field = 0;
+                if i == 3 { overflow_b_byte = 128; }
+                let is_c_0_input: field = mod_p(int(c[i]));
+                if is_c_0_input == 0 { is_c_0_byte[i] = 1; is_c_0_inverse[i] = 0; }
+                else { is_c_0_byte[i] = 0; is_c_0_inverse[i] = inv(is_c_0_input); }
+                let is_overflow_b_input: field = mod_p(int(b[i])) - overflow_b_byte;
+                if is_overflow_b_input == 0 { is_overflow_b_byte[i] = 1; is_overflow_b_inverse[i] = 0; }
+                else { is_overflow_b_byte[i] = 0; is_overflow_b_inverse[i] = inv(is_overflow_b_input); }
+                let is_overflow_c_input: field = mod_p(int(c[i])) - 255;
+                if is_overflow_c_input == 0 { is_overflow_c_byte[i] = 1; is_overflow_c_inverse[i] = 0; }
+                else { is_overflow_c_byte[i] = 0; is_overflow_c_inverse[i] = inv(is_overflow_c_input); }
+            }
+            is_c_0_lower = is_c_0_byte[0]*is_c_0_byte[1];
+            is_c_0_upper = is_c_0_byte[2]*is_c_0_byte[3];
+            is_c_0_result = is_c_0_lower*is_c_0_upper;
+            is_overflow_b_lower = is_overflow_b_byte[0]*is_overflow_b_byte[1];
+            is_overflow_b_upper = is_overflow_b_byte[2]*is_overflow_b_byte[3];
+            is_overflow_b_result = is_overflow_b_lower*is_overflow_b_upper;
+            is_overflow_c_lower = is_overflow_c_byte[0]*is_overflow_c_byte[1];
+            is_overflow_c_upper = is_overflow_c_byte[2]*is_overflow_c_byte[3];
+            is_overflow_c_result = is_overflow_c_lower*is_overflow_c_upper;
+            is_overflow = signed_op*is_overflow_b_result*is_overflow_c_result;
+            remainder_check_multiplicity = 1 - is_c_0_result;
+            mul_b_msb = mod_p(int(quotient[3]) / 128);
+            mul_c_msb = mod_p(int(c[3]) / 128);
+            b_sign_extend = signed_op*mul_b_msb;
+            c_sign_extend = signed_op*mul_c_msb;
+            let carry_in: int = 0;
+            for k in 0..8 {
+                let total: int = carry_in;
+                for i in 0..8 {
+                    if i <= k {
+                        let bb: int = 255*int(b_sign_extend);
+                        let cc: int = 255*int(c_sign_extend);
+                        if i < 4 { bb = int(quotient[i]); }
+                        if k-i < 4 { cc = int(c[k-i]); }
+                        total = total + bb*cc;
+                    }
+                }
+                carry_in = total / 256;
+                mul_carry[k] = mod_p(carry_in);
+                product[k] = mod_p(total % 256);
+            }
+            let add_in: int = 0;
+            for i in 0..8 {
+                let rem_limb: int = 255*int(rem_neg);
+                if i < 4 { rem_limb = int(remainder[i]); }
+                add_in = (int(product[i]) + rem_limb + add_in) / 256;
+                carry[i] = mod_p(add_in);
+            }
+            rem_check_b_masked = mod_p(int(abs_remainder[3]) % 128);
+            rem_check_c_masked = mod_p(int(max_abs_c_or_1[3]) % 128);
+            rem_check_msb_b = mod_p(int(abs_remainder[3]) / 128);
+            rem_check_msb_c = mod_p(int(max_abs_c_or_1[3]) / 128);
+            rem_check_bit_b = rem_check_msb_b*0;
+            rem_check_bit_c = rem_check_msb_c*0;
+            if rem_check_bit_b == rem_check_bit_c { rem_check_is_sign_eq = 1; }
+            else { rem_check_is_sign_eq = 0; }
+            rem_check_is_comp_eq = 1;
+            rem_check_sltu = 0;
+            rem_check_not_eq_inv = 0;
+            rem_check_comparison_bytes[0] = 0;
+            rem_check_comparison_bytes[1] = 0;
+            for k in 0..4 {
+                let bb: field = mod_p(int(abs_remainder[3-k]));
+                let cc: field = mod_p(int(max_abs_c_or_1[3-k]));
+                if k == 0 && 0 == 1 { bb = rem_check_b_masked; cc = rem_check_c_masked; }
+                rem_check_byte_flags[3-k] = 0;
+                if rem_check_is_comp_eq == 1 && bb != cc {
+                    rem_check_byte_flags[3-k] = 1;
+                    rem_check_is_comp_eq = 0;
+                    rem_check_comparison_bytes[0] = bb;
+                    rem_check_comparison_bytes[1] = cc;
+                    rem_check_not_eq_inv = inv(bb - cc);
+                    if int(bb) < int(cc) { rem_check_sltu = 1; }
+                }
+            }
+            rem_check_lt = (rem_check_bit_b*(1 - rem_check_bit_c) + rem_check_is_sign_eq*rem_check_sltu);
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_div);
+        assert_bool(is_divu);
+        assert_bool(is_mod);
+        assert_bool(is_modu);
+        assert_eq(mod_p(int(is_div)) + mod_p(int(is_divu)) + mod_p(int(is_mod)) + mod_p(int(is_modu)), is_real);
+        let signed_op: field = mod_p(int(is_div) + int(is_mod));
+        let writes_hi: field = mod_p(int(is_div) + int(is_divu));
+        let writes_mod: field = mod_p(int(is_mod) + int(is_modu));
+        assert_eq(b_neg, b_msb*signed_op);
+        assert_eq(c_neg, c_msb*signed_op);
+        assert_eq(rem_neg, rem_msb*signed_op);
+        assert_bool(b_msb);
+        assert_bool(c_msb);
+        assert_bool(rem_msb);
+        assert_bool(b_neg);
+        assert_bool(c_neg);
+        assert_bool(rem_neg);
+        assert_bool(is_overflow);
+        when is_real == 1 {
+            lookup ByteMsb(b_msb, mod_p(int(b[3])));
+            lookup ByteMsb(c_msb, mod_p(int(c[3])));
+            lookup ByteMsb(rem_msb, remainder[3]);
+        }
+        assert_bool(mul_b_msb);
+        assert_bool(mul_c_msb);
+        assert_bool(b_sign_extend);
+        assert_bool(c_sign_extend);
+        when is_real == 1 {
+            lookup ByteMsb(mul_b_msb, mod_p(int(quotient[3])));
+            lookup ByteMsb(mul_c_msb, mod_p(int(c[3])));
+        }
+        assert_eq(b_sign_extend, signed_op*mul_b_msb);
+        assert_eq(c_sign_extend, signed_op*mul_c_msb);
+        when b_sign_extend { assert_eq(mul_b_msb, 1); }
+        when c_sign_extend { assert_eq(mul_c_msb, 1); }
+        let carry_in: field = 0;
+        for k in 0..8 {
+            let m: field = 0;
+            for i in 0..8 {
+                if i <= k {
+                    let bb: field = 255*b_sign_extend;
+                    let cc: field = 255*c_sign_extend;
+                    if i < 4 { bb = mod_p(int(quotient[i])); }
+                    if k-i < 4 { cc = mod_p(int(c[k-i])); }
+                    m = m + bb*cc;
+                }
+            }
+            when is_real == 1 { assert_eq(product[k] - carry_in + 256*mul_carry[k], m); }
+            carry_in = mul_carry[k];
+            when is_real == 1 {
+                lookup U16(mul_carry[k]);
+                lookup U8(product[k]);
+            }
+        }
+        when is_real == 1 {
+            for i in 0..4 {
+                let overflow_b_byte: field = 0;
+                if i == 3 { overflow_b_byte = 128; }
+                let is_c_0_input: field = mod_p(int(c[i]));
+                assert_bool(is_c_0_byte[i]);
+                assert_eq(is_c_0_byte[i], 1 - is_c_0_inverse[i]*is_c_0_input);
+                when is_c_0_byte[i] { assert_zero(is_c_0_input); }
+                let is_overflow_b_input: field = mod_p(int(b[i])) - overflow_b_byte;
+                assert_bool(is_overflow_b_byte[i]);
+                assert_eq(is_overflow_b_byte[i], 1 - is_overflow_b_inverse[i]*is_overflow_b_input);
+                when is_overflow_b_byte[i] { assert_zero(is_overflow_b_input); }
+                let is_overflow_c_input: field = mod_p(int(c[i])) - 255;
+                assert_bool(is_overflow_c_byte[i]);
+                assert_eq(is_overflow_c_byte[i], 1 - is_overflow_c_inverse[i]*is_overflow_c_input);
+                when is_overflow_c_byte[i] { assert_zero(is_overflow_c_input); }
+            }
+            assert_bool(is_c_0_lower);
+            assert_bool(is_c_0_upper);
+            assert_bool(is_c_0_result);
+            assert_eq(is_c_0_lower, is_c_0_byte[0]*is_c_0_byte[1]);
+            assert_eq(is_c_0_upper, is_c_0_byte[2]*is_c_0_byte[3]);
+            assert_eq(is_c_0_result, is_c_0_lower*is_c_0_upper);
+            assert_bool(is_overflow_b_lower);
+            assert_bool(is_overflow_b_upper);
+            assert_bool(is_overflow_b_result);
+            assert_eq(is_overflow_b_lower, is_overflow_b_byte[0]*is_overflow_b_byte[1]);
+            assert_eq(is_overflow_b_upper, is_overflow_b_byte[2]*is_overflow_b_byte[3]);
+            assert_eq(is_overflow_b_result, is_overflow_b_lower*is_overflow_b_upper);
+            assert_bool(is_overflow_c_lower);
+            assert_bool(is_overflow_c_upper);
+            assert_bool(is_overflow_c_result);
+            assert_eq(is_overflow_c_lower, is_overflow_c_byte[0]*is_overflow_c_byte[1]);
+            assert_eq(is_overflow_c_upper, is_overflow_c_byte[2]*is_overflow_c_byte[3]);
+            assert_eq(is_overflow_c_result, is_overflow_c_lower*is_overflow_c_upper);
+            assert_zero(is_c_0_result);
+        }
+        assert_eq(is_overflow, is_overflow_b_result*is_overflow_c_result*signed_op);
+        let carry_prev: field = 0;
+        for i in 0..8 {
+            let rem_limb: field = 255*rem_neg;
+            if i < 4 { rem_limb = remainder[i]; }
+            let sum_limb: field = product[i] + rem_limb - 256*carry[i] + carry_prev;
+            if i < 4 { assert_eq(mod_p(int(b[i])), sum_limb); }
+            else {
+                assert_zero((1 - is_overflow)*b_neg*(sum_limb - 255));
+                assert_zero((1 - is_overflow)*(1 - b_neg)*sum_limb);
+                when is_overflow { assert_zero(sum_limb); }
+            }
+            assert_bool(carry[i]);
+            carry_prev = carry[i];
+        }
+        let rem_byte_sum: field = remainder[0] + remainder[1] + remainder[2] + remainder[3];
+        when rem_neg { assert_eq(b_neg, 1); }
+        assert_zero(rem_byte_sum*(1 - rem_neg)*b_neg);
+
+        for i in 0..4 {
+            assert_zero((1 - c_neg)*(mod_p(int(c[i])) - abs_c[i]));
+            assert_zero((1 - rem_neg)*(remainder[i] - abs_remainder[i]));
+            when is_real == 1 {
+                let max_byte: field = (1 - is_c_0_result)*abs_c[i];
+                if i == 0 { max_byte = max_byte + is_c_0_result; }
+                assert_eq(max_abs_c_or_1[i], max_byte);
+                lookup U8(quotient[i]);
+                lookup U8(remainder[i]);
+            }
+            when writes_hi { assert_eq(hi_access_value[i], remainder[i]); }
+            when dest_is_zero == 0 {
+                when writes_hi { assert_eq(a[i], quotient[i]); }
+                when writes_mod { assert_eq(a[i], remainder[i]); }
+            }
+        }
+        when c_neg {
+            assert_bool(c_neg);
+            let add_carry: field = 0;
+            for i in 0..4 {
+                let limb: field = mod_p(int(c[i]));
+                add_carry = (limb + abs_c[i] - neg_c_add_value[i] + add_carry)*2122383361;
+                assert_bool(add_carry);
+                lookup U8(limb);
+                lookup U8(abs_c[i]);
+                lookup U8(neg_c_add_value[i]);
+                assert_zero(neg_c_add_value[i]);
+            }
+        }
+        when rem_neg {
+            assert_bool(rem_neg);
+            let add_carry: field = 0;
+            for i in 0..4 {
+                let limb: field = mod_p(int(remainder[i]));
+                add_carry = (limb + abs_remainder[i] - neg_rem_add_value[i] + add_carry)*2122383361;
+                assert_bool(add_carry);
+                lookup U8(limb);
+                lookup U8(abs_remainder[i]);
+                lookup U8(neg_rem_add_value[i]);
+                assert_zero(neg_rem_add_value[i]);
+            }
+        }
+        assert_eq(remainder_check_multiplicity, (1 - is_c_0_result)*mod_p(int(is_real)));
+        when remainder_check_multiplicity {
+            lookup Mask7(rem_check_b_masked, mod_p(int(abs_remainder[3])));
+            lookup Mask7(rem_check_c_masked, mod_p(int(max_abs_c_or_1[3])));
+            lookup ByteLtu(rem_check_sltu, rem_check_comparison_bytes[0], rem_check_comparison_bytes[1]);
+        }
+        assert_eq(rem_check_bit_b, rem_check_msb_b*0);
+        assert_eq(rem_check_bit_c, rem_check_msb_c*0);
+        assert_eq(rem_check_msb_b, (mod_p(int(abs_remainder[3])) - rem_check_b_masked)*2114060289);
+        assert_eq(rem_check_msb_c, (mod_p(int(max_abs_c_or_1[3])) - rem_check_c_masked)*2114060289);
+        assert_bool(rem_check_is_sign_eq);
+        when rem_check_is_sign_eq { assert_eq(rem_check_bit_b, rem_check_bit_c); }
+        when remainder_check_multiplicity {
+            assert_zero((1 - rem_check_is_sign_eq)*(rem_check_bit_b + rem_check_bit_c - 1));
+        }
+        assert_eq(rem_check_lt, (rem_check_bit_b*(1 - rem_check_bit_c) + rem_check_is_sign_eq*rem_check_sltu));
+
+        let rem_check_sum_flags: field = rem_check_byte_flags[0] + rem_check_byte_flags[1] + rem_check_byte_flags[2] + rem_check_byte_flags[3];
+        assert_bool(rem_check_sum_flags);
+        assert_bool(rem_check_is_comp_eq);
+        when remainder_check_multiplicity { assert_eq(1 - rem_check_is_comp_eq, rem_check_sum_flags); }
+        let rem_check_visited: field = 0;
+        let rem_check_bb_sum: field = 0;
+        let rem_check_cc_sum: field = 0;
+        for k in 0..4 {
+            let bb: field = mod_p(int(abs_remainder[3-k]));
+            let cc: field = mod_p(int(max_abs_c_or_1[3-k]));
+            if k == 0 {
+                bb = bb*remainder_check_multiplicity + rem_check_b_masked*0;
+                cc = cc*remainder_check_multiplicity + rem_check_c_masked*0;
+            }
+            assert_bool(rem_check_byte_flags[3-k]);
+            rem_check_visited = rem_check_visited + rem_check_byte_flags[3-k];
+            rem_check_bb_sum = rem_check_bb_sum + bb*rem_check_byte_flags[3-k];
+            rem_check_cc_sum = rem_check_cc_sum + cc*rem_check_byte_flags[3-k];
+            assert_zero((1 - rem_check_visited)*(bb - cc));
+            assert_zero(rem_check_is_comp_eq*rem_check_visited);
+        }
+        assert_eq(rem_check_comparison_bytes[0], rem_check_bb_sum);
+        assert_eq(rem_check_comparison_bytes[1], rem_check_cc_sum);
+        assert_zero((1 - rem_check_is_comp_eq)*(rem_check_not_eq_inv*(rem_check_comparison_bytes[0] - rem_check_comparison_bytes[1]) - remainder_check_multiplicity));
+        when remainder_check_multiplicity { assert_eq(rem_check_lt, 1); }
+        for i in 0..4 {
+            when is_real == 1 { lookup U8(a[i]); }
+            when dest_is_zero == 1 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

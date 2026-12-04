@@ -1,0 +1,115 @@
+// Pico alu/lt/{traces,constraints}.rs and gadgets/{lt_signed,lt_word_u16,msb}.rs.
+// Expected: symbolic is_real, is_slt, and 4x16-bit RV64 operands agree on SLT/SLTU and padding.
+
+field KoalaBear;
+
+const W: int = 65536;
+public table U16Range(x: field) { predicate: range_u16(x); }
+
+table Lt {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_slt: bool;
+    pub b: [u16; 4];
+    pub c: [u16; 4];
+
+    wit a: [field; 4];
+    wit b_msb: field;
+    wit c_msb: field;
+    wit flag: [field; 4];
+    wit b_selected: field;
+    wit c_selected: field;
+    wit bit: field;
+    aux not_eq_inv: field;
+
+    gen {
+        if is_real == 0 {
+            assume(is_slt == 0);
+            for i in 0..4 { assume(b[i] == 0 && c[i] == 0); }
+            for i in 0..4 { a[i] = 0; flag[i] = 0; }
+            b_msb = 0;
+            c_msb = 0;
+            b_selected = 0;
+            c_selected = 0;
+            bit = 0;
+            not_eq_inv = 0;
+        } else {
+            b_msb = is_slt * (b[3] / 32768);
+            c_msb = is_slt * (c[3] / 32768);
+            let bb = b;
+            let cc = c;
+            bb[3] = int(b[3]) + 32768 * is_slt - W * int(b_msb);
+            cc[3] = int(c[3]) + 32768 * is_slt - W * int(c_msb);
+            let found = 0;
+            b_selected = 0;
+            c_selected = 0;
+            for j in 0..4 {
+                let i = 3 - j;
+                flag[i] = 0;
+                if found == 0 && bb[i] != cc[i] {
+                    flag[i] = 1;
+                    found = 1;
+                    b_selected = bb[i];
+                    c_selected = cc[i];
+                }
+            }
+            not_eq_inv = 0;
+            if found == 1 { not_eq_inv = inv(b_selected - c_selected); }
+            a[0] = b_selected < c_selected;
+            bit = a[0];
+            for i in 1..4 { a[i] = 0; }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_slt);
+        when is_slt { assert_eq(mod_p(int(is_real)), 1); }
+
+        assert_bool(b_msb);
+        assert_bool(c_msb);
+        when is_slt {
+            lookup U16Range(mod_p(2 * b[3]) - W * b_msb);
+            lookup U16Range(mod_p(2 * c[3]) - W * c_msb);
+        }
+        when !is_slt {
+            assert_zero(b_msb);
+            assert_zero(c_msb);
+        }
+
+        let btop = mod_p(b[3]) + 32768 * is_slt - W * b_msb;
+        let ctop = mod_p(c[3]) + 32768 * is_slt - W * c_msb;
+        assert_bool(flag[0] + flag[1] + flag[2] + flag[3]);
+
+        let seen: field = 0;
+        let sb: field = 0;
+        let sc: field = 0;
+        for j in 0..4 {
+            let i = 3 - j;
+            assert_bool(flag[i]);
+            let x = mod_p(b[i]);
+            let y = mod_p(c[i]);
+            if i == 3 { x = btop; y = ctop; }
+            seen = seen + flag[i];
+            assert_zero((mod_p(int(is_real)) - seen) * (x - y));
+            sb = sb + flag[i] * x;
+            sc = sc + flag[i] * y;
+        }
+        assert_eq(b_selected, sb);
+        assert_eq(c_selected, sc);
+        assert_zero(seen * (not_eq_inv * (b_selected - c_selected) - mod_p(int(is_real))));
+        assert_bool(bit);
+        when is_real {
+            lookup U16Range(b_selected - c_selected + W * bit);
+            assert_eq(a[0], bit);
+        }
+        for i in 1..4 { assert_zero(a[i]); }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

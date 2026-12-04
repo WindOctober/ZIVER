@@ -1,0 +1,46 @@
+// Valida (V-01 / Issue #29): missing zero-value constraint on zero-initialized first memory read.
+// Expected: INCONSISTENT (under)
+
+field BabyBear;
+
+table MemoryChip {
+    rows: 2;
+    pub addr: field;
+    pub clk: field;
+    pub is_read: bool;
+    pub prior_ts: field;
+    wit is_zero_initialized: bool;
+    wit value: field;
+
+    gen {
+        if prior_ts == 0 {
+            is_zero_initialized = 1;
+            value = 0;
+        } else {
+            is_zero_initialized = 0;
+            if !is_first && addr == prev(addr) && is_read == 1 {
+                value = prev(value);
+            } else {
+                value = 0;
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_zero_initialized);
+        assert((is_zero_initialized == 1) == (prior_ts == 0));
+        when is_zero_initialized == 0 && !is_first && addr == prev(addr) && is_read == 1 {
+            assert_eq(value, prev(value));
+        }
+        when is_zero_initialized == 0 && !(!is_first && addr == prev(addr) && is_read == 1) {
+            assert_zero(value);
+        }
+        // Missing: when is_zero_initialized == 1 { assert_zero(value); }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,44 @@
+// OlaVM (OLA-SND-01): cross-row PC transition missing on non-end extension lines.
+// Expected: INCONSISTENT (under)
+
+field Goldilocks;
+
+table CpuChip {
+    rows: 2;
+    pub is_ext_line: bool;
+    pub s_end: bool;
+    pub clk: field;
+    pub init_pc: field;
+    wit pc: field;
+
+    gen {
+        if is_first {
+            pc = init_pc;
+        } else if is_ext_line == 1 && s_end == 0 {
+            assume(clk == prev(clk));
+            pc = prev(pc);
+        } else {
+            pc = prev(pc) + 2;
+        }
+    }
+
+    constraints {
+        when is_first {
+            assert_eq(pc, init_pc);
+        }
+        when !is_last {
+            when next(is_ext_line) == 1 && next(s_end) == 0 {
+                assert_eq(next(clk), clk);
+            }
+            when next(is_ext_line) == 0 || next(s_end) == 1 {
+                assert_eq(next(pc), pc + 2);
+            }
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

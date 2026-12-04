@@ -1,0 +1,373 @@
+// tools/pico/vm/src/chips/chips/riscv_memory/read_write/{columns,constraints,traces}.rs
+// One independent datapar entry; CPU, ALU, memory-bus, and clock-position boundaries.
+field KoalaBear;
+
+const W: int = 65536;
+const WORD: int = 18446744073709551616;
+public table U8Pair(lo: field, hi: field) { predicate: int(lo) < 256 && int(hi) < 256; }
+public table U16Range(x: field) { predicate: range_u16(x); }
+public table BitRange13(x: field) { predicate: int(x) < 8192; }
+public table ByteMsb(msb: field, x: field) { predicate: int(x) < 256 && int(msb) == int(x) / 128; }
+public table Add(out: [field; 4], b: [field; 4], c: [field; 4]) {
+    predicate: (int(out[0]) + W*int(out[1]) + 4294967296*int(out[2]) + 281474976710656*int(out[3])) ==
+        (int(b[0]) + W*int(b[1]) + 4294967296*int(b[2]) + 281474976710656*int(b[3]) +
+         int(c[0]) + W*int(c[1]) + 4294967296*int(c[2]) + 281474976710656*int(c[3])) % WORD;
+}
+bus CpuMemory(opcode: field, a: [field; 4], b: [field; 4], c: [field; 4],
+              a_zero: field, selectors: [field; 11], chunk: field, clk: field);
+bus RegionalMemory(chunk: field, clk: field, a0: field, a1: field, a2: field, value: [field; 4]);
+
+table MemoryReadWrite {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub opcode: field;
+    pub op_a_0: bool;
+    // LB, LBU, LH, LHU, LW, LWU, LD, SB, SH, SW, SD.
+    pub selectors: [bool; 11];
+    pub op_a: [u16; 4];
+    pub op_b: [u16; 4];
+    pub op_c: [u16; 4];
+    pub prev_value: [u16; 4];
+    pub chunk: field;
+    pub clk: field;
+    pub prev_chunk: field;
+    pub prev_clk: field;
+    pub memory_position: field;
+    pub record_chunk: field;
+    pub record_clk: field;
+    pub compare_clk: bool;
+
+    wit addr_word: [u16; 4];
+    wit memory_value: [u16; 4];
+    aux out_mem_sink: [field; 4];
+    aux out_addr_sink: [field; 3];
+
+    aux top_inv: field;
+    aux offset: [field; 3];
+    aux limb_select: [field; 4];
+    wit diff_lo: field;
+    wit diff_hi: field;
+    wit selected_limb: field;
+    aux selected_limb_low_byte: field;
+    aux selected_byte: field;
+    aux selected_word: [field; 2];
+    aux msb: field;
+    aux positive: field;
+    aux negative: field;
+    aux unsigned_value: [field; 4];
+    aux register_low_byte: field;
+    aux memory_low_byte: field;
+    aux increment: field;
+    aux store_value: [field; 4];
+
+    gen {
+        top_inv = 0;
+        for i in 0..3 { offset[i] = 0; }
+        for i in 0..4 {
+            limb_select[i] = 0;
+            unsigned_value[i] = 0;
+            store_value[i] = 0;
+            addr_word[i] = 0;
+            memory_value[i] = 0;
+            out_mem_sink[i] = 0;
+        }
+        for i in 0..3 { out_addr_sink[i] = 0; }
+        diff_lo = 0; diff_hi = 0;
+        selected_limb = 0; selected_limb_low_byte = 0; selected_byte = 0;
+        selected_word[0] = 0; selected_word[1] = 0;
+        msb = 0; positive = 0; negative = 0;
+        register_low_byte = 0; memory_low_byte = 0; increment = 0;
+
+        let count = int(selectors[0])+int(selectors[1])+int(selectors[2])+int(selectors[3])+int(selectors[4])+int(selectors[5])+int(selectors[6])
+                  + int(selectors[7])+int(selectors[8])+int(selectors[9])+int(selectors[10]);
+        assume(count == int(is_real));
+        if !is_real {
+            assume(opcode == 0 && op_a_0 == 0 && compare_clk == 0);
+            assume(chunk == 0 && clk == 0 && prev_chunk == 0 && prev_clk == 0);
+            assume(record_chunk == 0 && record_clk == 0);
+            for i in 0..4 {
+                assume(op_a[i] == 0 && op_b[i] == 0 && op_c[i] == 0);
+                assume(prev_value[i] == 0);
+            }
+        } else {
+            // CPU/memory-bus invariants (riscv_memory.rs:217-222), placed before any reject().
+            assume(record_chunk == chunk && record_clk == clk + memory_position);
+            assume(int(chunk) < 16777216 && int(prev_chunk) < 16777216 &&
+                   int(record_clk) < 16777216 && int(prev_clk) < 16777216);
+            assume(compare_clk == (record_chunk == prev_chunk));
+            let s0 = int(op_b[0]) + int(op_c[0]);
+            let aw0 = s0 % W;
+            let s1 = int(op_b[1]) + int(op_c[1]) + s0 / W;
+            let aw1 = s1 % W;
+            let s2 = int(op_b[2]) + int(op_c[2]) + s1 / W;
+            let aw2 = s2 % W;
+            let s3 = int(op_b[3]) + int(op_c[3]) + s2 / W;
+            let aw3 = s3 % W;
+            addr_word[0] = aw0;
+            addr_word[1] = aw1;
+            addr_word[2] = aw2;
+            addr_word[3] = aw3;
+            if aw3 != 0 { reject(); }
+            if aw1 + aw2 == 0 { reject(); }
+            top_inv = inv(mod_p(aw1 + aw2));
+            let lo = aw0;
+            let b0 = lo % 2;
+            let b1 = (lo / 2) % 2;
+            let b2 = (lo / 4) % 2;
+            if (selectors[2] || selectors[3] || selectors[8]) && b0 != 0 { reject(); }
+            if (selectors[4] || selectors[5] || selectors[9]) && (b0 != 0 || b1 != 0) { reject(); }
+            if (selectors[6] || selectors[10]) && (b0 != 0 || b1 != 0 || b2 != 0) { reject(); }
+            offset[0] = b0; offset[1] = b1; offset[2] = b2;
+            out_addr_sink[0] = mod_p(8*(lo/8));
+            out_addr_sink[1] = mod_p(aw1);
+            out_addr_sink[2] = mod_p(aw2);
+            let idx = b1+2*b2;
+            let ev_limb = int(prev_value[0]);
+            for i in 0..4 {
+                if idx == i {
+                    limb_select[i] = 1;
+                    selected_limb = prev_value[i];
+                    ev_limb = int(prev_value[i]);
+                }
+            }
+
+            let delta = int(record_chunk) - int(prev_chunk) - 1;
+            if compare_clk { delta = int(record_clk) - int(prev_clk) - 1; }
+            if delta < 0 || delta >= 16777216 { reject(); }
+            diff_lo = delta % W;
+            diff_hi = (delta / W) % 256;
+
+            let ev_is_load = selectors[0] || selectors[1] || selectors[2] || selectors[3] || selectors[4] || selectors[5] || selectors[6];
+            if ev_is_load {
+                for i in 0..4 { memory_value[i] = prev_value[i]; }
+            }
+            if selectors[0] || selectors[1] {
+                let ev_lo_b = ev_limb % 256;
+                let ev_b = ev_limb / 256;
+                if b0 == 0 { ev_b = ev_lo_b; }
+                selected_limb_low_byte = ev_lo_b;
+                selected_byte = ev_b;
+                unsigned_value[0] = selected_byte;
+                if selectors[0] { msb = ev_b / 128; }
+                if !op_a_0 {
+                    if selectors[0] && ev_b >= 128 {
+                        if int(op_a[0]) != ev_b + 65280 { reject(); }
+                        for i in 1..4 { if op_a[i] != 65535 { reject(); } }
+                    } else {
+                        if int(op_a[0]) != ev_b { reject(); }
+                        for i in 1..4 { if op_a[i] != 0 { reject(); } }
+                    }
+                }
+            }
+            if selectors[2] || selectors[3] {
+                unsigned_value[0] = selected_limb;
+                if selectors[2] { msb = ev_limb / 32768; }
+                if !op_a_0 {
+                    if int(op_a[0]) != ev_limb { reject(); }
+                    if selectors[2] && ev_limb >= 32768 {
+                        for i in 1..4 { if op_a[i] != 65535 { reject(); } }
+                    } else {
+                        for i in 1..4 { if op_a[i] != 0 { reject(); } }
+                    }
+                }
+            }
+            if selectors[4] || selectors[5] {
+                let sw0 = int(prev_value[0]);
+                let sw1 = int(prev_value[1]);
+                if b2 == 1 { sw0 = int(prev_value[2]); sw1 = int(prev_value[3]); }
+                selected_word[0] = sw0; selected_word[1] = sw1;
+                unsigned_value[0] = selected_word[0]; unsigned_value[1] = selected_word[1];
+                if selectors[4] { msb = sw1 / 32768; }
+                if !op_a_0 {
+                    if int(op_a[0]) != sw0 || int(op_a[1]) != sw1 { reject(); }
+                    if selectors[4] && sw1 >= 32768 {
+                        if op_a[2] != 65535 || op_a[3] != 65535 { reject(); }
+                    } else {
+                        if op_a[2] != 0 || op_a[3] != 0 { reject(); }
+                    }
+                }
+            }
+            if selectors[6] {
+                for i in 0..4 {
+                    unsigned_value[i] = prev_value[i];
+                    if !op_a_0 && op_a[i] != prev_value[i] { reject(); }
+                }
+            }
+            if ev_is_load && !op_a_0 {
+                positive = 1-msb;
+                negative = msb;
+            }
+
+            if selectors[7] || selectors[8] || selectors[9] || selectors[10] {
+                for i in 0..4 { store_value[i] = prev_value[i]; }
+            }
+            if selectors[7] {
+                let reg_lo = int(op_a[0]) % 256;
+                let mem_lo = ev_limb % 256;
+                let inc_int = reg_lo - mem_lo;
+                if b0 == 1 { inc_int = 256*reg_lo - ev_limb + mem_lo; }
+                register_low_byte = reg_lo;
+                memory_low_byte = mem_lo;
+                selected_limb_low_byte = mem_lo;
+                increment = mod_p(inc_int);
+                for i in 0..4 {
+                    if idx == i {
+                        store_value[i] = mod_p(int(prev_value[i]) + inc_int);
+                        memory_value[i] = int(prev_value[i]) + inc_int;
+                    } else {
+                        memory_value[i] = prev_value[i];
+                    }
+                }
+            }
+            if selectors[8] {
+                for i in 0..4 {
+                    if idx == i {
+                        store_value[i] = op_a[0];
+                        memory_value[i] = op_a[0];
+                    } else {
+                        memory_value[i] = prev_value[i];
+                    }
+                }
+            }
+            if selectors[9] {
+                for i in 0..2 {
+                    if b2 == 0 {
+                        store_value[i] = op_a[i];
+                        memory_value[i] = op_a[i];
+                        memory_value[2+i] = prev_value[2+i];
+                    } else {
+                        store_value[2+i] = op_a[i];
+                        memory_value[2+i] = op_a[i];
+                        memory_value[i] = prev_value[i];
+                    }
+                }
+            }
+            if selectors[10] {
+                for i in 0..4 {
+                    store_value[i] = op_a[i];
+                    memory_value[i] = op_a[i];
+                }
+            }
+            for i in 0..4 { out_mem_sink[i] = mod_p(int(memory_value[i])); }
+        }
+    }
+
+    constraints {
+        let flags: [field; 11] = selectors;
+        for i in 0..11 { assert_bool(flags[i]); }
+        assert_bool(op_a_0);
+        let m = flags[0]+flags[1]+flags[2]+flags[3]+flags[4]+flags[5]+flags[6]
+              + flags[7]+flags[8]+flags[9]+flags[10];
+        assert_bool(m);
+        assert_eq(mod_p(int(is_real)), m);
+        let a: [field; 4] = op_a;
+        let b: [field; 4] = op_b;
+        let c: [field; 4] = op_c;
+        let addr: [field; 4] = addr_word;
+        let old: [field; 4] = prev_value;
+        let new: [field; 4] = memory_value;
+        let x0 = mod_p(int(op_a_0));
+        receive CpuMemory(opcode, a, b, c, x0, flags, chunk, clk; m);
+        send CpuMemory(opcode, a, b, c, x0, flags, chunk, clk; m);
+
+        let b0 = offset[0]; let b1 = offset[1]; let b2 = offset[2];
+        let aligned = addr[0]-b0-2*b1-4*b2;
+        let memory_clk = clk+memory_position;
+        let cmp = mod_p(int(compare_clk));
+        assert_eq(top_inv*(addr[1]+addr[2]), m);
+        when is_real {
+            lookup Add(addr, b, c);
+            assert_zero(addr[3]);
+            for i in 0..3 { lookup U16Range(addr[i]); assert_bool(offset[i]); }
+            assert_eq(limb_select[0], (1-b1)*(1-b2));
+            assert_eq(limb_select[1], b1*(1-b2));
+            assert_eq(limb_select[2], (1-b1)*b2);
+            assert_eq(limb_select[3], b1*b2);
+            lookup BitRange13(aligned*1864368129);
+
+            assert_bool(compare_clk);
+            assert_zero(cmp*(chunk-prev_chunk));
+            assert_eq(diff_lo+W*diff_hi, cmp*(memory_clk-prev_clk)+(1-cmp)*(chunk-prev_chunk)-1);
+            lookup U16Range(diff_lo);
+            lookup U8Pair(diff_hi, 0);
+            assert_eq(selected_limb, limb_select[0]*old[0]+limb_select[1]*old[1]
+                                     + limb_select[2]*old[2]+limb_select[3]*old[3]);
+        }
+        send RegionalMemory(prev_chunk, prev_clk, aligned, addr[1], addr[2], old; m);
+        receive RegionalMemory(chunk, memory_clk, aligned, addr[1], addr[2], new; m);
+        let pub_s0 = int(op_b[0]) + int(op_c[0]);
+        let pub_s1 = int(op_b[1]) + int(op_c[1]) + pub_s0 / W;
+        let pub_s2 = int(op_b[2]) + int(op_c[2]) + pub_s1 / W;
+        let event_aligned = mod_p(8*((pub_s0 % W)/8));
+        receive RegionalMemory(prev_chunk, prev_clk, event_aligned, mod_p(pub_s1 % W), mod_p(pub_s2 % W), old; m);
+        send RegionalMemory(record_chunk, record_clk, out_addr_sink[0], out_addr_sink[1], out_addr_sink[2], out_mem_sink; m);
+
+        when selectors[2] || selectors[3] || selectors[8] { assert_zero(b0); }
+        when selectors[4] || selectors[5] || selectors[9] { assert_zero(b0+b1); }
+        when selectors[6] || selectors[10] { assert_zero(b0+b1+b2); }
+        when selectors[0] || selectors[1] || selectors[2] || selectors[3] || selectors[4] || selectors[5] || selectors[6] {
+            for i in 0..4 { assert_eq(new[i], old[i]); }
+        }
+
+        let high = (selected_limb-selected_limb_low_byte)*2122383361;
+        when selectors[0] || selectors[1] {
+            lookup U8Pair(selected_limb_low_byte, high);
+            assert_eq(selected_byte, b0*high+(1-b0)*selected_limb_low_byte);
+            assert_eq(unsigned_value[0], selected_byte);
+            for i in 1..4 { assert_zero(unsigned_value[i]); }
+        }
+        when selectors[2] || selectors[3] {
+            assert_eq(unsigned_value[0], selected_limb);
+            for i in 1..4 { assert_zero(unsigned_value[i]); }
+        }
+        when selectors[4] || selectors[5] {
+            for i in 0..2 {
+                assert_eq(selected_word[i], (1-b2)*old[i]+b2*old[2+i]);
+                assert_eq(unsigned_value[i], selected_word[i]);
+                assert_zero(unsigned_value[2+i]);
+            }
+        }
+        when selectors[6] { for i in 0..4 { assert_eq(unsigned_value[i], old[i]); } }
+        when selectors[0] { lookup ByteMsb(msb, selected_byte); }
+        when selectors[2] { assert_bool(msb); lookup U16Range(2*selected_limb-W*msb); }
+        when selectors[4] { assert_bool(msb); lookup U16Range(2*selected_word[1]-W*msb); }
+        when selectors[1] || selectors[3] || selectors[5] || selectors[6] { assert_zero(msb); }
+        let signed_load = flags[0]+flags[2]+flags[4];
+        assert_eq(negative, signed_load*msb*(1-x0));
+        assert_eq(positive, (flags[1]+flags[3]+flags[5]+flags[6]+signed_load*(1-msb))*(1-x0));
+        when negative != 0 && selectors[0] {
+            assert_eq(a[0], selected_byte+65280*msb);
+            for i in 1..4 { assert_eq(a[i], 65535*msb); }
+        }
+        when negative != 0 && selectors[2] {
+            assert_eq(a[0], selected_limb);
+            for i in 1..4 { assert_eq(a[i], 65535*msb); }
+        }
+        when negative != 0 && selectors[4] {
+            for i in 0..2 { assert_eq(a[i], selected_word[i]); assert_eq(a[2+i], 65535*msb); }
+        }
+        when positive != 0 { for i in 0..4 { assert_eq(a[i], unsigned_value[i]); } }
+
+        when selectors[7] {
+            lookup U8Pair(register_low_byte, (a[0]-register_low_byte)*2122383361);
+            lookup U8Pair(memory_low_byte, (selected_limb-memory_low_byte)*2122383361);
+            assert_eq(increment, (1-b0)*(register_low_byte-memory_low_byte)
+                              + b0*(256*register_low_byte-selected_limb+memory_low_byte));
+            for i in 0..4 { assert_eq(store_value[i], old[i]+increment*limb_select[i]); }
+        }
+        when selectors[8] {
+            for i in 0..4 { assert_eq(store_value[i], old[i]+(a[0]-old[i])*limb_select[i]); }
+        }
+        when selectors[9] {
+            for i in 0..2 {
+                assert_eq(store_value[i], old[i]+(a[i]-old[i])*(1-b2));
+                assert_eq(store_value[2+i], old[2+i]+(a[i]-old[2+i])*b2);
+            }
+        }
+        when selectors[10] { for i in 0..4 { assert_eq(store_value[i], a[i]); } }
+        when selectors[7] || selectors[8] || selectors[9] || selectors[10] { for i in 0..4 { assert_eq(new[i], store_value[i]); } }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

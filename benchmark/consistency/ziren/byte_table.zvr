@@ -1,0 +1,87 @@
+// bytes/{mod,trace,air,utils}.rs — one symbolic slot of the 256×256 Byte table.
+field KoalaBear;
+
+bus ByteAnd(a: field, b: field, c: field);
+bus ByteOr(a: field, b: field, c: field);
+bus ByteXor(a: field, b: field, c: field);
+bus ByteNor(a: field, b: field, c: field);
+bus ByteSll(a: field, b: field, c: field);
+bus ByteU8Range(a: field, b: field, c: field);
+bus ByteShrCarry(a: field, carry: field, b: field, c: field);
+bus ByteLTU(a: field, b: field, c: field);
+bus ByteMSB(a: field, b: field, c: field);
+bus ByteU16Range(a: field, b: field, c: field);
+
+table ByteTable {
+    rows: 1;
+    pub row_index: u16;
+    pub b: u8;
+    pub c: u8;
+    pub event_counts: [field; 10];
+    pub and_out: field;
+    pub or_out: field;
+    pub xor_out: field;
+    pub nor_out: field;
+    pub sll: field;
+    pub shr: field;
+    pub shr_carry: field;
+    pub ltu: field;
+    pub msb: field;
+    pub u16_range: field;
+    wit multiplicities: [field; 10];
+
+    gen {
+        let bi: int = int(b);
+        let ci: int = int(c);
+        let and_val: int = 0;
+        let weight: int = 1;
+        for i in 0..8 {
+            let bit_b: int = (bi / weight) % 2;
+            let bit_c: int = (ci / weight) % 2;
+            and_val = and_val + weight*((bit_b + bit_c) / 2);
+            weight = weight*2;
+        }
+        let or_val: int = bi + ci - and_val;
+        let rotation: int = ci % 8;
+        assume(int(row_index) == 256*bi + ci);
+        assume(int(and_out) == and_val && int(or_out) == or_val);
+        assume(int(xor_out) == or_val - and_val && int(nor_out) == 255 - or_val);
+        assume(int(msb) == bi / 128 && int(u16_range) == 256*bi+ci);
+        if bi < ci { assume(ltu == 1); } else { assume(ltu == 0); }
+        let scale: int = 1;
+        for i in 0..8 {
+            if rotation == i {
+                assume(int(sll) == (bi*scale) % 256);
+                assume(int(shr) == bi / scale && int(shr_carry) == bi % scale);
+            }
+            scale = scale*2;
+        }
+        for i in 0..10 { multiplicities[i] = event_counts[i]; }
+    }
+
+    constraints {
+        receive ByteAnd(and_out, b, c; multiplicities[0]);
+        receive ByteOr(or_out, b, c; multiplicities[1]);
+        receive ByteXor(xor_out, b, c; multiplicities[2]);
+        receive ByteNor(nor_out, b, c; multiplicities[3]);
+        receive ByteSll(sll, b, c; multiplicities[4]);
+        receive ByteU8Range(0, b, c; multiplicities[5]);
+        receive ByteShrCarry(shr, shr_carry, b, c; multiplicities[6]);
+        receive ByteLTU(ltu, b, c; multiplicities[7]);
+        receive ByteMSB(msb, b, 0; multiplicities[8]);
+        receive ByteU16Range(u16_range, 0, 0; multiplicities[9]);
+        // Counts at this slot from the other chips.
+        send ByteAnd(and_out, b, c; event_counts[0]);
+        send ByteOr(or_out, b, c; event_counts[1]);
+        send ByteXor(xor_out, b, c; event_counts[2]);
+        send ByteNor(nor_out, b, c; event_counts[3]);
+        send ByteSll(sll, b, c; event_counts[4]);
+        send ByteU8Range(0, b, c; event_counts[5]);
+        send ByteShrCarry(shr, shr_carry, b, c; event_counts[6]);
+        send ByteLTU(ltu, b, c; event_counts[7]);
+        send ByteMSB(msb, b, 0; event_counts[8]);
+        send ByteU16Range(u16_range, 0, 0; event_counts[9]);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

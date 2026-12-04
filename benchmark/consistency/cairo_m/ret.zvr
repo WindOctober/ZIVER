@@ -1,0 +1,128 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/ret.rs
+
+field M31;
+
+const RET: field = 11;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table Ret {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub fp_min_2_prev_clock: field;
+    pub fp_min_2_val: field;
+    pub fp_min_1_prev_clock: field;
+    pub fp_min_1_val: field;
+
+    wit prev_fp: field;
+    wit prev_pc: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_saved_fp_addr: field;
+    aux out_saved_fp_clk: field;
+    aux out_saved_fp_v0: field;
+    aux out_saved_fp_v1: field;
+    aux out_saved_fp_v2: field;
+    aux out_saved_fp_v3: field;
+
+    aux out_saved_pc_addr: field;
+    aux out_saved_pc_clk: field;
+    aux out_saved_pc_v0: field;
+    aux out_saved_pc_v1: field;
+    aux out_saved_pc_v2: field;
+    aux out_saved_pc_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - fp_min_2_prev_clock - active) < 1048576);
+        assume(int(clock - fp_min_1_prev_clock - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && fp_min_2_prev_clock == 0 && fp_min_2_val == 0);
+            assume(fp_min_1_prev_clock == 0 && fp_min_1_val == 0);
+        }
+
+        prev_fp = fp_min_2_val;
+        prev_pc = fp_min_1_val;
+
+        // Populate the boundary sinks from the component sends.
+        out_next_pc = prev_pc;
+        out_next_fp = prev_fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = RET;
+        out_inst_v1 = 0;
+        out_inst_v2 = 0;
+        out_inst_v3 = 0;
+
+        out_saved_fp_addr = fp - 2;
+        out_saved_fp_clk = clock;
+        out_saved_fp_v0 = prev_fp;
+        out_saved_fp_v1 = 0;
+        out_saved_fp_v2 = 0;
+        out_saved_fp_v3 = 0;
+
+        out_saved_pc_addr = fp - active;
+        out_saved_pc_clk = clock;
+        out_saved_pc_v0 = prev_pc;
+        out_saved_pc_v1 = 0;
+        out_saved_pc_v2 = 0;
+        out_saved_pc_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        assert_zero(active * (1 - active));
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(prev_pc, prev_fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, RET, 0, 0, 0; active);
+        send MemoryBus(pc, clock, RET, 0, 0, 0; active);
+        receive MemoryBus(fp - 2, fp_min_2_prev_clock, prev_fp, 0, 0, 0; active);
+        send MemoryBus(fp - 2, clock, prev_fp, 0, 0, 0; active);
+        receive MemoryBus(fp - active, fp_min_1_prev_clock, prev_pc, 0, 0, 0; active);
+        send MemoryBus(fp - active, clock, prev_pc, 0, 0, 0; active);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - fp_min_2_prev_clock - active);
+        lookup RangeCheck20(clock - fp_min_1_prev_clock - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, RET, 0, 0, 0; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp - 2, fp_min_2_prev_clock, fp_min_2_val, 0, 0, 0; active);
+        receive MemoryBus(out_saved_fp_addr, out_saved_fp_clk, out_saved_fp_v0, out_saved_fp_v1, out_saved_fp_v2, out_saved_fp_v3; active);
+        send MemoryBus(fp - 1, fp_min_1_prev_clock, fp_min_1_val, 0, 0, 0; active);
+        receive MemoryBus(out_saved_pc_addr, out_saved_pc_clk, out_saved_pc_v0, out_saved_pc_v1, out_saved_pc_v2, out_saved_pc_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

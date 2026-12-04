@@ -1,0 +1,98 @@
+// Cairo-M components/merkle.rs: partial tree nodes and the Poseidon2 boundary.
+
+field M31;
+
+const INV_TWO: field = 1073741824;
+
+bus Merkle(index: field, depth: field, value: field, root: field);
+bus Poseidon2(s0: field, s1: field, s2: field, s3: field, s4: field, s5: field, s6: field, s7: field, s8: field, s9: field, s10: field, s11: field, s12: field, s13: field, s14: field, s15: field);
+
+table MerkleNodes {
+    rows: 1;
+    observe_when: enabler == 1;
+    pub enabler: field;
+    pub index: field;
+    pub depth: field;
+    pub left_value: field;
+    pub right_value: field;
+    pub initial_entry: bool;
+    pub initial_root: field;
+    pub final_root: field;
+    pub hash_out: field;
+    pub ext_left_mult: field;
+    pub ext_right_mult: field;
+    pub ext_parent_mult: field;
+
+    aux out_left: [field; 4];
+    aux out_right: [field; 4];
+    aux out_hash_input: [field; 16];
+    wit parent_value: field;
+    wit left_multiplicity: field;
+    wit right_multiplicity: field;
+    wit parent_multiplicity: field;
+    wit root: field;
+
+    gen {
+        left_multiplicity = ext_left_mult;
+        right_multiplicity = ext_right_mult;
+        parent_multiplicity = ext_parent_mult;
+        if enabler == 0 {
+            assume(index == 0 && depth == 0 && left_value == 0 && right_value == 0);
+            assume(ext_left_mult == 0 && ext_right_mult == 0 && ext_parent_mult == 0);
+            parent_value = 0;
+            root = 0;
+        } else {
+            assume(enabler == 1);
+            assume(int(ext_left_mult) <= 2 && int(ext_right_mult) <= 2 && int(ext_parent_mult) <= 2);
+            parent_value = hash_out;
+            if initial_entry == 1 {
+                root = initial_root;
+            } else {
+                root = final_root;
+            }
+        }
+
+        out_left[0] = index;
+        out_left[1] = depth;
+        out_left[2] = left_value;
+        out_left[3] = root;
+        out_right[0] = index + 1;
+        out_right[1] = depth;
+        out_right[2] = right_value;
+        out_right[3] = root;
+        out_hash_input[0] = left_value;
+        out_hash_input[1] = right_value;
+        for i in 2..16 { out_hash_input[i] = 0; }
+    }
+
+    constraints {
+        assert_zero(enabler * (1 - enabler));
+        assert_zero(left_multiplicity * (left_multiplicity - 1) * (left_multiplicity - 2));
+        assert_zero(right_multiplicity * (right_multiplicity - 1) * (right_multiplicity - 2));
+        assert_zero(parent_multiplicity * (parent_multiplicity - 1) * (parent_multiplicity - 2));
+
+        send Merkle(index, depth, left_value, root; left_multiplicity);
+        send Merkle(index + 1, depth, right_value, root; right_multiplicity);
+        receive Merkle(index * INV_TWO, depth - 1, parent_value, root; parent_multiplicity);
+        send Poseidon2(left_value, right_value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0; enabler);
+        receive Poseidon2(parent_value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0; enabler);
+
+        // Supply the parent node and hash result; absorb the children and hash input.
+        let input_root = final_root;
+        if initial_entry { input_root = initial_root; }
+        send Merkle(index * INV_TWO, depth - 1, hash_out, input_root; ext_parent_mult);
+        send Poseidon2(hash_out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0; enabler);
+        receive Merkle(out_left[0], out_left[1], out_left[2], out_left[3]; ext_left_mult);
+        receive Merkle(out_right[0], out_right[1], out_right[2], out_right[3]; ext_right_mult);
+        receive Poseidon2(out_hash_input[0], out_hash_input[1], out_hash_input[2], out_hash_input[3],
+                          out_hash_input[4], out_hash_input[5], out_hash_input[6], out_hash_input[7],
+                          out_hash_input[8], out_hash_input[9], out_hash_input[10], out_hash_input[11],
+                          out_hash_input[12], out_hash_input[13], out_hash_input[14], out_hash_input[15]; enabler);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

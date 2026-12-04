@@ -1,0 +1,80 @@
+// memory/bump.rs and air/memory.rs — read a register and advance its timestamp to (shard, 0).
+field KoalaBear;
+
+const NUM_REGISTERS: int = 36;
+const W: int = 65536;
+
+public table U16(a: field) { predicate: range_u16(a); }
+public table U10(a: field) { predicate: int(a) < 1024; }
+public table U8Pair(b: field, c: field) { predicate: range_u8(b) && range_u8(c); }
+public table LTU(a: field, b: field, c: field) {
+    predicate: range_u8(b) && range_u8(c) && ((a == 1 && int(b) < int(c)) || (a == 0 && int(b) >= int(c)));
+}
+bus Memory(shard: field, clk: field, addr: field, b0: field, b1: field, b2: field, b3: field);
+
+table MemoryBump {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub shard: u16;
+    pub addr: field;
+    pub prev_shard: u16;
+    pub prev_timestamp: field;
+    pub value: [u8; 4];
+    wit access_prev_shard: field;
+    wit access_prev_clk: field;
+    wit compare_clk: field;
+    wit diff_16bit_limb: field;
+    wit diff_high_limb: field;
+    wit read_word: [field; 4];
+    aux current_word_sink: [field; 4];
+
+    gen {
+        if is_real == 0 {
+            access_prev_shard = 0;
+            access_prev_clk = 0;
+            compare_clk = 0;
+            diff_16bit_limb = 0;
+            diff_high_limb = 0;
+            for i in 0..4 { read_word[i] = 0; }
+        } else {
+            assume(int(prev_timestamp) < 67108864);
+            // At clk 0 a real bump must target a register and advance from an earlier shard.
+            if int(addr) >= NUM_REGISTERS || int(prev_shard) >= int(shard) { reject(); }
+            access_prev_shard = prev_shard;
+            access_prev_clk = prev_timestamp;
+            compare_clk = 0;
+            let diff: int = int(shard) - int(prev_shard) - 1;
+            diff_16bit_limb = mod_p(diff % W);
+            diff_high_limb = mod_p(diff / W);
+            for i in 0..4 { read_word[i] = mod_p(value[i]); }
+        }
+        for i in 0..4 { current_word_sink[i] = read_word[i]; }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        when is_real {
+            lookup U16(shard);
+            lookup LTU(1, addr, NUM_REGISTERS);
+            assert_bool(compare_clk);
+            assert_zero(compare_clk * (mod_p(shard) - access_prev_shard));
+            let prev: field = compare_clk * access_prev_clk + (1 - compare_clk) * access_prev_shard;
+            let current: field = (1 - compare_clk) * mod_p(shard);
+            assert_eq(current - prev - 1, diff_16bit_limb + W * diff_high_limb);
+            lookup U16(diff_16bit_limb);
+            lookup U10(diff_high_limb);
+            lookup U8Pair(read_word[0], read_word[1]);
+            lookup U8Pair(read_word[2], read_word[3]);
+        }
+
+        // Use dataflow polarity: consume the previous entry and produce the new one.
+        send Memory(prev_shard, prev_timestamp, addr, value[0], value[1], value[2], value[3]; is_real);
+        receive Memory(access_prev_shard, access_prev_clk, addr,
+                       read_word[0], read_word[1], read_word[2], read_word[3]; is_real);
+        send Memory(shard, 0, addr, read_word[0], read_word[1], read_word[2], read_word[3]; is_real);
+        receive Memory(shard, 0, addr, current_word_sink[0], current_word_sink[1],
+                       current_word_sink[2], current_word_sink[3]; is_real);
+    }
+}
+verify { mode: both; solver: z3_nia; scope: row; }

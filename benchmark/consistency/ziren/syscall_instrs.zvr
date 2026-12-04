@@ -1,0 +1,301 @@
+// syscall/instructions/{air,trace,columns}.rs; operations/{is_zero,koala_bear_word}.rs; frame/mod.rs.
+// Faithful SYSCALL row with exact upstream 11 SyscallCode constants, PV_DIGEST_NUM_WORDS = 8,
+// `frame/mod.rs:139` zero-register guard, and witness classification matching `columns.rs`.
+field KoalaBear;
+
+const ID_HALT: int = 0;
+const ID_SYS_EXT_GROUP: int = 4246;
+const ID_ENTER_UNCONSTRAINED: int = 3;
+const ID_EXIT_UNCONSTRAINED: int = 4;
+const ID_SYSHINTLEN: int = 240;
+const ID_SYSHINTREAD: int = 241;
+const ID_SYSVERIFY: int = 242;
+const ID_WRITE: int = 2;
+const ID_COMMIT: int = 16;
+const ID_COMMIT_DEFERRED_PROOFS: int = 26;
+const ID_VERIFY_ZKM_PROOF: int = 27;
+
+public table LTU(x: field, y: field) { predicate: range_u8(x) && range_u8(y) && range_u8(y - x - 1); }
+
+table SyscallInstrs {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub pc: field;
+    pub next_pc: field;
+    pub state_recv_next_pc: field;
+    pub shard: field;
+    pub clk: field;
+    pub exit_code: field;
+    pub a: [u8; 4];
+    pub prev_a: [u8; 4];
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub op_a_0: bool;
+    // Upstream PV_DIGEST_NUM_WORDS = POSEIDON_NUM_WORDS = 8 (pcs/src/air/public_values.rs:15-18).
+    pub commit_digest: [u8; 32];
+    pub deferred_digest: [field; 8];
+
+    wit is_halt: field;
+    wit is_sys_linux: field;
+    // air.rs:148-155 constrains only one-way lower bounds on op_b_check/op_c_check.
+    aux op_b_check: field;
+    aux op_c_check: field;
+    wit num_extra_cycles: field;
+    wit syscall_id: field;
+    // Non-deterministic on SYSHINTLEN (prover hint) and external SysLinux; constrained on all other calls.
+    aux op_a_value: [field; 4];
+    wit is_known_local: field;
+    wit index_bitmap: [field; 8];
+    aux b_max: field;
+    aux c_max: field;
+    wit prev_a1_zero: field;
+    wit decoded: [field; 11];
+    // IsZeroOperation inverses.
+    aux prev_a1_inv: field;
+    aux decode_inv: [field; 11];
+
+    gen {
+        let raw_id_int: int = int(prev_a[0]) + 256 * int(prev_a[1]);
+        let raw_id: field = mod_p(raw_id_int);
+        let precompile: int = int(prev_a[2]);
+
+        for i in 0..8 { index_bitmap[i] = 0; }
+        is_halt = 0;
+        is_sys_linux = 0;
+        op_b_check = 0;
+        op_c_check = 0;
+        num_extra_cycles = 0;
+        syscall_id = 0;
+        is_known_local = 0;
+        prev_a1_zero = 0;
+        prev_a1_inv = 0;
+        b_max = 0;
+        c_max = 0;
+        for i in 0..4 { op_a_value[i] = 0; }
+        for i in 0..11 { decoded[i] = 0; decode_inv[i] = 0; }
+
+        if is_real == 0 {
+            assume(pc == 0 && next_pc == 0 && state_recv_next_pc == 0 && clk == 0 && shard == 0 && op_a_0 == 0);
+            for i in 0..4 {
+                assume(a[i] == 0 && prev_a[i] == 0 && b[i] == 0 && c[i] == 0);
+            }
+        } else {
+            if precompile > 1 { reject(); }
+            if prev_a[1] == 0 {
+                prev_a1_zero = 1;
+                prev_a1_inv = 0;
+                is_sys_linux = 0;
+            } else {
+                prev_a1_zero = 0;
+                prev_a1_inv = inv(mod_p(int(prev_a[1])));
+                is_sys_linux = 1;
+            }
+            let send_to_table: int = int(is_sys_linux) + precompile;
+            if send_to_table > 1 { reject(); }
+
+            let known_local: int = 0;
+            for i in 0..11 {
+                let code_i: int = ID_HALT;
+                if i == 1 { code_i = ID_SYS_EXT_GROUP; }
+                if i == 2 { code_i = ID_ENTER_UNCONSTRAINED; }
+                if i == 3 { code_i = ID_EXIT_UNCONSTRAINED; }
+                if i == 4 { code_i = ID_SYSHINTLEN; }
+                if i == 5 { code_i = ID_SYSHINTREAD; }
+                if i == 6 { code_i = ID_SYSVERIFY; }
+                if i == 7 { code_i = ID_WRITE; }
+                if i == 8 { code_i = ID_COMMIT; }
+                if i == 9 { code_i = ID_COMMIT_DEFERRED_PROOFS; }
+                if i == 10 { code_i = ID_VERIFY_ZKM_PROOF; }
+                let diff: field = raw_id - mod_p(code_i);
+                if diff == 0 {
+                    decoded[i] = 1;
+                    decode_inv[i] = 0;
+                    if i != 1 { known_local = 1; }
+                } else {
+                    decoded[i] = 0;
+                    decode_inv[i] = inv(diff);
+                }
+            }
+            let halts: bool = raw_id_int == ID_HALT || raw_id_int == ID_SYS_EXT_GROUP;
+            let enter_unconstrained: bool = raw_id_int == ID_ENTER_UNCONSTRAINED;
+            let hint_len: bool = raw_id_int == ID_SYSHINTLEN;
+            let commit: bool = raw_id_int == ID_COMMIT;
+            let commit_deferred: bool = raw_id_int == ID_COMMIT_DEFERRED_PROOFS;
+
+            if halts { is_halt = 1; } else { is_halt = 0; }
+            num_extra_cycles = mod_p(int(prev_a[3]));
+            if halts {
+                if state_recv_next_pc != pc + 4 { reject(); }
+                if next_pc != 0 { reject(); }
+                if mod_p(int(b[0])) + 256*mod_p(int(b[1])) + 65536*mod_p(int(b[2])) + 16777216*mod_p(int(b[3])) != exit_code { reject(); }
+            } else {
+                if state_recv_next_pc != next_pc { reject(); }
+            }
+            if enter_unconstrained { syscall_id = mod_p(ID_EXIT_UNCONSTRAINED); } else { syscall_id = raw_id; }
+            is_known_local = mod_p(known_local);
+            if send_to_table == 0 && known_local == 0 { reject(); }
+
+            for i in 0..4 {
+                if enter_unconstrained {
+                    op_a_value[i] = 0;
+                } else if !hint_len && is_sys_linux == 0 {
+                    op_a_value[i] = mod_p(int(prev_a[i]));
+                } else {
+                    op_a_value[i] = mod_p(int(a[i]));
+                }
+                if op_a_0 == 1 {
+                    if a[i] != 0 { reject(); }
+                } else {
+                    if mod_p(int(a[i])) != op_a_value[i] { reject(); }
+                }
+            }
+
+            if commit || commit_deferred {
+                if b[1] != 0 || b[2] != 0 || b[3] != 0 || int(b[0]) >= 8 { reject(); }
+                for i in 0..8 {
+                    if int(b[0]) == i {
+                        index_bitmap[i] = 1;
+                        if commit {
+                            for j in 0..4 { if c[j] != commit_digest[4 * i + j] { reject(); } }
+                        } else {
+                            if mod_p(int(c[0])) + 256*mod_p(int(c[1])) + 65536*mod_p(int(c[2])) + 16777216*mod_p(int(c[3])) != deferred_digest[i] { reject(); }
+                        }
+                    }
+                }
+            }
+            if precompile == 1 || halts { op_b_check = 1; }
+            if precompile == 1 || commit_deferred { op_c_check = 1; }
+            if op_b_check == 1 {
+                if int(b[3]) > 127 { reject(); }
+                if b[3] == 127 {
+                    b_max = 1;
+                    if b[0] != 0 || b[1] != 0 || b[2] != 0 { reject(); }
+                }
+            }
+            if op_c_check == 1 {
+                if int(c[3]) > 127 { reject(); }
+                if c[3] == 127 {
+                    c_max = 1;
+                    if c[0] != 0 || c[1] != 0 || c[2] != 0 { reject(); }
+                }
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        let raw_id: field = mod_p(int(prev_a[0])) + 256 * mod_p(int(prev_a[1]));
+        let precompile: field = mod_p(int(prev_a[2]));
+        let send_to_table: field = is_sys_linux + precompile;
+
+        assert_bool(precompile);
+        assert_bool(is_sys_linux);
+        assert_bool(send_to_table);
+        when 1 - mod_p(int(is_real)) { assert_zero(send_to_table); }
+        when is_real {
+            assert_eq(prev_a1_zero, 1 - mod_p(int(prev_a[1])) * prev_a1_inv);
+            assert_bool(prev_a1_zero);
+            when prev_a1_zero { assert_zero(mod_p(int(prev_a[1]))); }
+            assert_eq(is_sys_linux, 1 - prev_a1_zero);
+        }
+        for i in 0..11 {
+            let code_i: int = ID_HALT;
+            if i == 1 { code_i = ID_SYS_EXT_GROUP; }
+            if i == 2 { code_i = ID_ENTER_UNCONSTRAINED; }
+            if i == 3 { code_i = ID_EXIT_UNCONSTRAINED; }
+            if i == 4 { code_i = ID_SYSHINTLEN; }
+            if i == 5 { code_i = ID_SYSHINTREAD; }
+            if i == 6 { code_i = ID_SYSVERIFY; }
+            if i == 7 { code_i = ID_WRITE; }
+            if i == 8 { code_i = ID_COMMIT; }
+            if i == 9 { code_i = ID_COMMIT_DEFERRED_PROOFS; }
+            if i == 10 { code_i = ID_VERIFY_ZKM_PROOF; }
+            let diff: field = raw_id - mod_p(code_i);
+            when is_real {
+                assert_eq(decoded[i], 1 - diff * decode_inv[i]);
+                assert_bool(decoded[i]);
+                when decoded[i] { assert_zero(diff); }
+            }
+        }
+        assert_eq(is_halt, (decoded[0] + decoded[1]) * mod_p(int(is_real)));
+        when is_real {
+            assert_zero(state_recv_next_pc - next_pc - is_halt * (pc + 4 - next_pc));
+            // frame/mod.rs:139 + air.rs:64-67
+            when op_a_0 {
+                for i in 0..4 { assert_zero(mod_p(int(a[i]))); }
+            }
+            when 1 - mod_p(int(op_a_0)) {
+                for i in 0..4 { assert_eq(op_a_value[i], mod_p(int(a[i]))); }
+            }
+            when 1 - decoded[2] { assert_eq(syscall_id, raw_id); }
+            when decoded[2] {
+                assert_eq(syscall_id, mod_p(ID_EXIT_UNCONSTRAINED));
+                for i in 0..4 { assert_zero(op_a_value[i]); }
+            }
+            when 1 - decoded[2] - decoded[4] - is_sys_linux {
+                for i in 0..4 { assert_eq(op_a_value[i], mod_p(int(prev_a[i]))); }
+            }
+            assert_eq(is_known_local, decoded[0] + decoded[2] + decoded[3] + decoded[4] + decoded[5] + decoded[6] + decoded[7] + decoded[8] + decoded[9] + decoded[10]);
+            when 1 - send_to_table { assert_eq(is_known_local, 1); }
+        }
+        assert_bool(is_known_local);
+        assert_eq(num_extra_cycles, mod_p(int(prev_a[3])) * mod_p(int(is_real)));
+        assert_bool(op_b_check);
+        assert_bool(op_c_check);
+        when precompile { assert_eq(op_b_check, 1); assert_eq(op_c_check, 1); }
+        when is_halt { assert_eq(op_b_check, 1); }
+        when decoded[9] { assert_eq(op_c_check, 1); }
+        when 1 - mod_p(int(is_real)) { assert_zero(op_b_check); assert_zero(op_c_check); }
+        assert_bool(b_max);
+        when 1 - op_b_check { assert_zero(b_max); }
+        when b_max {
+            assert_eq(mod_p(int(b[3])), 127);
+            assert_zero(mod_p(int(b[0])) + mod_p(int(b[1])) + mod_p(int(b[2])));
+        }
+        when op_b_check - b_max { lookup LTU(mod_p(int(b[3])), 127); }
+        assert_bool(c_max);
+        when 1 - op_c_check { assert_zero(c_max); }
+        when c_max {
+            assert_eq(mod_p(int(c[3])), 127);
+            assert_zero(mod_p(int(c[0])) + mod_p(int(c[1])) + mod_p(int(c[2])));
+        }
+        when op_c_check - c_max { lookup LTU(mod_p(int(c[3])), 127); }
+        let commit: field = decoded[8] + decoded[9];
+        let bitmap_sum: field = 0;
+        for i in 0..8 {
+            bitmap_sum = bitmap_sum + index_bitmap[i];
+            when is_real {
+                assert_bool(index_bitmap[i]);
+                when index_bitmap[i] {
+                    assert_eq(mod_p(int(b[0])), mod_p(i));
+                }
+            }
+        }
+        when is_real {
+            when commit {
+                assert_eq(bitmap_sum, 1);
+                for i in 1..4 { assert_zero(mod_p(int(b[i]))); }
+            }
+            when 1 - commit { assert_zero(bitmap_sum); }
+            when decoded[8] {
+                for j in 0..4 {
+                    let digest_byte: field = 0;
+                    for i in 0..8 { digest_byte = digest_byte + index_bitmap[i] * mod_p(int(commit_digest[4 * i + j])); }
+                    assert_eq(digest_byte, mod_p(int(c[j])));
+                }
+            }
+            when decoded[9] {
+                let digest_element: field = 0;
+                for i in 0..8 { digest_element = digest_element + index_bitmap[i] * deferred_digest[i]; }
+                assert_eq(digest_element, mod_p(int(c[0])) + 256*mod_p(int(c[1])) + 65536*mod_p(int(c[2])) + 16777216*mod_p(int(c[3])));
+            }
+        }
+        when is_halt {
+            assert_zero(next_pc);
+            assert_eq(mod_p(int(b[0])) + 256*mod_p(int(b[1])) + 65536*mod_p(int(b[2])) + 16777216*mod_p(int(b[3])), exit_code);
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

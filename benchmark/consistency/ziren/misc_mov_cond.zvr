@@ -1,0 +1,88 @@
+// misc/mov_cond/mod.rs.
+// MEQ/MNE/WSBH row; instruction-frame dependency, fetch, register history, and state buses are external.
+field KoalaBear;
+
+
+
+table MiscMovCond {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_meq: bool;
+    pub is_mne: bool;
+    pub is_wsbh: bool;
+    pub pc: field;
+    pub next_pc: field;
+    pub shard: field;
+    pub clk: field;
+    pub prev_a: [u8; 4];
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub op_a_0: bool;
+    wit a: [u8; 4];
+    wit sel_moved: field;
+    // Scratch flags and inverses for the conditional move's zero check.
+    aux c_eq_lo: field;
+    aux c_eq_hi: field;
+    aux c_eq_0: field;
+    aux c_lo_inv: field;
+    aux c_hi_inv: field;
+
+    gen {
+        assume(int(is_meq) + int(is_mne) + int(is_wsbh) == int(is_real));
+        if is_real == 0 { assume(pc == 0 && next_pc == 0); }
+        if op_a_0 == 1 { for i in 0..4 { assume(prev_a[i] == 0); } }
+        for i in 0..4 { a[i] = 0; }
+        c_eq_lo = 0;
+        c_eq_hi = 0;
+        c_eq_0 = 0;
+        sel_moved = 0;
+        c_lo_inv = 0;
+        c_hi_inv = 0;
+        if is_meq == 1 || is_mne == 1 {
+            let lo: field = mod_p(int(c[0])) + 256*mod_p(int(c[1]));
+            let hi: field = mod_p(int(c[2])) + 256*mod_p(int(c[3]));
+            if lo == 0 { c_eq_lo = 1; c_lo_inv = 0; } else { c_eq_lo = 0; c_lo_inv = inv(lo); }
+            if hi == 0 { c_eq_hi = 1; c_hi_inv = 0; } else { c_eq_hi = 0; c_hi_inv = inv(hi); }
+            c_eq_0 = c_eq_lo*c_eq_hi;
+            sel_moved = mod_p(int(is_meq))*c_eq_0 + mod_p(int(is_mne))*(1 - c_eq_0);
+            if sel_moved == 1 {
+                if op_a_0 == 0 { for i in 0..4 { a[i] = b[i]; } }
+            } else {
+                for i in 0..4 { a[i] = prev_a[i]; }
+            }
+        }
+        if is_wsbh == 1 {
+            for i in 0..4 { a[i] = (1 - int(op_a_0))*int(b[i + 1 - 2*(i%2)]); }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_meq);
+        assert_bool(is_mne);
+        assert_bool(is_wsbh);
+        assert_eq(mod_p(int(is_meq)) + mod_p(int(is_mne)) + mod_p(int(is_wsbh)), is_real);
+        let mov: field = mod_p(int(is_meq)) + mod_p(int(is_mne));
+        let lo: field = mod_p(int(c[0])) + 256*mod_p(int(c[1]));
+        let hi: field = mod_p(int(c[2])) + 256*mod_p(int(c[3]));
+        when mov {
+            assert_zero(c_eq_lo*lo);
+            assert_eq(c_eq_lo, 1 - lo*c_lo_inv);
+            assert_zero(c_eq_hi*hi);
+            assert_eq(c_eq_hi, 1 - hi*c_hi_inv);
+            assert_eq(c_eq_0, c_eq_lo*c_eq_hi);
+        }
+        assert_eq(sel_moved, mod_p(int(is_meq))*c_eq_0 + mod_p(int(is_mne))*(1 - c_eq_0));
+        for i in 0..4 {
+            when op_a_0 { assert_zero(mod_p(int(a[i]))); }
+            when sel_moved {
+                when 1 - mod_p(int(op_a_0)) { assert_eq(mod_p(int(a[i])), mod_p(int(b[i]))); }
+            }
+            when mov - sel_moved { assert_eq(mod_p(int(a[i])), mod_p(int(prev_a[i]))); }
+            when is_wsbh { assert_eq(mod_p(int(a[i])), (1 - mod_p(int(op_a_0)))*mod_p(int(b[i + 1 - 2*(i%2)]))); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

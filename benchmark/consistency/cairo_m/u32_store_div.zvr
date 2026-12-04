@@ -1,0 +1,268 @@
+// Cairo-M components/opcodes/u32_store_div_fp_fp.rs: write_trace and evaluate.
+// Faithful single-row trace model with free aux outgoing boundary sinks,
+// padding rows (`enabler == 0`), remainder writes to `fp + off3 (+1)`, and
+// exact upstream 7 RangeCheck20 lookups (upstream omits `op1_prev_clock_{lo,hi}`).
+
+field M31;
+const OPCODE: field = 18;
+const B: int = 256;
+const W: int = 65536;
+
+public table RangeCheck8(x: field) { predicate: range_u8(x); }
+public table RangeCheck16(x: field) { predicate: range_u16(x); }
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clk: field);
+bus MemoryBus(addr: field, clk: field, v0: field, v1: field, v2: field, v3: field);
+
+table U32StoreDiv {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clk: field;
+    pub off0: field;
+    pub off1: field;
+    pub off2: field;
+    pub off3: field;
+    pub a: [u16; 2];
+    pub b: [u16; 2];
+    // inst, op0_lo, op0_hi, op1_lo, op1_hi, dst_lo, dst_hi, dst_rem_lo, dst_rem_hi
+    pub prev_clock: [field; 9];
+    pub old_dst: [field; 4];
+
+    aux out_registers: [field; 3];
+    aux out_inst0: [field; 6];
+    aux out_inst1: [field; 6];
+    aux out_op0: [field; 12];
+    aux out_op1: [field; 12];
+    aux out_dst_q: [field; 12];
+    aux out_dst_r: [field; 12];
+
+    wit d_byte: [field; 4];
+    wit q_byte: [field; 4];
+    wit product: [field; 8];
+    wit mul_carry: [field; 7];
+    wit add_carry: [field; 4];
+    wit rem: [field; 2];
+    wit borrow: [field; 2];
+
+    gen {
+        for i in 0..3 { out_registers[i] = 0; }
+        for i in 0..6 { out_inst0[i] = 0; out_inst1[i] = 0; }
+        for i in 0..12 { out_op0[i] = 0; out_op1[i] = 0; out_dst_q[i] = 0; out_dst_r[i] = 0; }
+        for i in 0..4 { d_byte[i] = 0; q_byte[i] = 0; add_carry[i] = 0; }
+        for i in 0..8 { product[i] = 0; }
+        for i in 0..7 { mul_carry[i] = 0; }
+        for i in 0..2 { rem[i] = 0; borrow[i] = 0; }
+
+        if !enabler {
+            assume(pc == 0 && fp == 0 && clk == 0 && off0 == 0 && off1 == 0 && off2 == 0 && off3 == 0);
+            assume(a[0] == 0 && a[1] == 0 && b[0] == 0 && b[1] == 0);
+            for i in 0..9 { assume(prev_clock[i] == 0); }
+            for i in 0..4 { assume(old_dst[i] == 0); }
+            // u32_store_div_fp_fp.rs:485-519: on padding rows (d = 0, r = 0),
+            // d < r + 1 sets sub_borrow_0 = 1 and sub_borrow_1 = 1 so sub_check_{lo,hi} = 65535.
+            borrow[0] = 1;
+            borrow[1] = 1;
+        } else {
+            // Single-cycle MemoryBus invariant: distinct addresses accessed at `clk` do not alias.
+            let p0: field = pc;
+            let p1: field = pc + 1;
+            let a0: field = fp + off0;
+            let a1: field = a0 + 1;
+            let b0: field = fp + off1;
+            let b1: field = b0 + 1;
+            let q0: field = fp + off2;
+            let q1: field = q0 + 1;
+            let r0: field = fp + off3;
+            let r1: field = r0 + 1;
+            assume(p0 != a0 && p0 != a1 && p0 != b0 && p0 != b1 && p0 != q0 && p0 != q1 && p0 != r0 && p0 != r1);
+            assume(p1 != a0 && p1 != a1 && p1 != b0 && p1 != b1 && p1 != q0 && p1 != q1 && p1 != r0 && p1 != r1);
+            assume(a0 != b0 && a0 != b1 && a1 != b0 && a1 != b1);
+            assume(a0 != q0 && a0 != q1 && a1 != q0 && a1 != q1);
+            assume(a0 != r0 && a0 != r1 && a1 != r0 && a1 != r1);
+            assume(b0 != q0 && b0 != q1 && b1 != q0 && b1 != q1);
+            assume(b0 != r0 && b0 != r1 && b1 != r0 && b1 != r1);
+            assume(q0 != r0 && q0 != r1 && q1 != r0 && q1 != r1);
+
+            // Global Cairo-M clocks stay in [0, 2^30) (no M31 wraparound), placed before reject().
+            assume(int(clk) < 1073741824);
+            for i in 0..9 {
+                assume(int(prev_clock[i]) < 1073741824);
+            }
+            for i in 0..9 {
+                let gap: int = int(clk) - int(prev_clock[i]);
+                if gap < 1 || gap > 1048576 {
+                    reject();
+                }
+            }
+            let n = int(a[0]) + W * int(a[1]);
+            let d = int(b[0]) + W * int(b[1]);
+            if d == 0 { reject(); }
+            let q = n / d;
+            let r = n % d;
+            rem[0] = r % W;
+            rem[1] = r / W;
+            for i in 0..2 {
+                d_byte[2 * i] = int(b[i]) % B;
+                d_byte[2 * i + 1] = int(b[i]) / B;
+            }
+            let place = 1;
+            for i in 0..4 {
+                q_byte[i] = (q / place) % B;
+                place = place * B;
+            }
+            let raw0 = q_byte[0] * d_byte[0];
+            mul_carry[0] = int(raw0) / B;
+            product[0] = raw0 - B * mul_carry[0];
+            let raw1 = q_byte[0] * d_byte[1] + q_byte[1] * d_byte[0] + mul_carry[0];
+            mul_carry[1] = int(raw1) / B;
+            product[1] = raw1 - B * mul_carry[1];
+            let raw2 = q_byte[0] * d_byte[2] + q_byte[1] * d_byte[1] + q_byte[2] * d_byte[0] + mul_carry[1];
+            mul_carry[2] = int(raw2) / B;
+            product[2] = raw2 - B * mul_carry[2];
+            let raw3 = q_byte[0] * d_byte[3] + q_byte[1] * d_byte[2] + q_byte[2] * d_byte[1] + q_byte[3] * d_byte[0] + mul_carry[2];
+            mul_carry[3] = int(raw3) / B;
+            product[3] = raw3 - B * mul_carry[3];
+            let raw4 = q_byte[1] * d_byte[3] + q_byte[2] * d_byte[2] + q_byte[3] * d_byte[1] + mul_carry[3];
+            mul_carry[4] = int(raw4) / B;
+            product[4] = raw4 - B * mul_carry[4];
+            let raw5 = q_byte[2] * d_byte[3] + q_byte[3] * d_byte[2] + mul_carry[4];
+            mul_carry[5] = int(raw5) / B;
+            product[5] = raw5 - B * mul_carry[5];
+            let raw6 = q_byte[3] * d_byte[3] + mul_carry[5];
+            mul_carry[6] = int(raw6) / B;
+            product[6] = raw6 - B * mul_carry[6];
+            product[7] = mul_carry[6];
+            let incoming = 0;
+            for i in 0..4 {
+                let sum = int(product[2 * i]) + B * int(product[2 * i + 1]) + incoming;
+                if i < 2 { sum = sum + int(rem[i]); }
+                add_carry[i] = sum > 65535;
+                incoming = int(add_carry[i]);
+            }
+            borrow[0] = int(b[0]) < int(rem[0]) + 1;
+            borrow[1] = int(b[1]) < int(rem[1]) + int(borrow[0]);
+
+            out_registers[0] = pc + 2;
+            out_registers[1] = fp;
+            out_registers[2] = clk + 1;
+            out_inst0[0] = pc; out_inst0[1] = clk; out_inst0[2] = OPCODE;
+            out_inst0[3] = off0; out_inst0[4] = off1; out_inst0[5] = off2;
+            out_inst1[0] = pc + 1; out_inst1[1] = clk; out_inst1[2] = off3;
+            for i in 0..2 {
+                out_op0[6 * i] = fp + off0 + i;
+                out_op0[6 * i + 1] = clk;
+                out_op0[6 * i + 2] = a[i];
+                out_op1[6 * i] = fp + off1 + i;
+                out_op1[6 * i + 1] = clk;
+                out_op1[6 * i + 2] = d_byte[2 * i] + B * d_byte[2 * i + 1];
+                out_dst_q[6 * i] = fp + off2 + i;
+                out_dst_q[6 * i + 1] = clk;
+                out_dst_q[6 * i + 2] = q_byte[2 * i] + B * q_byte[2 * i + 1];
+                out_dst_r[6 * i] = fp + off3 + i;
+                out_dst_r[6 * i + 1] = clk;
+                out_dst_r[6 * i + 2] = rem[i];
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(enabler);
+        let active: field = mod_p(int(enabler));
+        let raw0 = q_byte[0] * d_byte[0];
+        let raw1 = q_byte[0] * d_byte[1] + q_byte[1] * d_byte[0] + mul_carry[0];
+        let raw2 = q_byte[0] * d_byte[2] + q_byte[1] * d_byte[1] + q_byte[2] * d_byte[0] + mul_carry[1];
+        let raw3 = q_byte[0] * d_byte[3] + q_byte[1] * d_byte[2] + q_byte[2] * d_byte[1] + q_byte[3] * d_byte[0] + mul_carry[2];
+        let raw4 = q_byte[1] * d_byte[3] + q_byte[2] * d_byte[2] + q_byte[3] * d_byte[1] + mul_carry[3];
+        let raw5 = q_byte[2] * d_byte[3] + q_byte[3] * d_byte[2] + mul_carry[4];
+        let raw6 = q_byte[3] * d_byte[3] + mul_carry[5];
+        assert_zero(active * (raw0 - B * mul_carry[0] - product[0]));
+        assert_zero(active * (raw1 - B * mul_carry[1] - product[1]));
+        assert_zero(active * (raw2 - B * mul_carry[2] - product[2]));
+        assert_zero(active * (raw3 - B * mul_carry[3] - product[3]));
+        assert_zero(active * (raw4 - B * mul_carry[4] - product[4]));
+        assert_zero(active * (raw5 - B * mul_carry[5] - product[5]));
+        assert_zero(active * (raw6 - B * mul_carry[6] - product[6]));
+        assert_zero(active * (mul_carry[6] - product[7]));
+        for i in 0..4 {
+            lookup RangeCheck8(q_byte[i]);
+            lookup RangeCheck8(d_byte[i]);
+        }
+        for i in 0..8 { lookup RangeCheck8(product[i]); }
+        lookup RangeCheck16(254 - mul_carry[0]);
+        lookup RangeCheck16(509 - mul_carry[1]);
+        lookup RangeCheck16(764 - mul_carry[2]);
+        lookup RangeCheck16(1019 - mul_carry[3]);
+        lookup RangeCheck16(765 - mul_carry[4]);
+        lookup RangeCheck16(510 - mul_carry[5]);
+        lookup RangeCheck16(255 - mul_carry[6]);
+        for i in 0..2 {
+            lookup RangeCheck16(a[i]);
+            lookup RangeCheck16(rem[i]);
+        }
+        for i in 0..3 { assert_zero(active * add_carry[i] * (1 - add_carry[i])); }
+        assert_zero(active * borrow[0] * (1 - borrow[0]));
+        let incoming: field = 0;
+        for i in 0..4 {
+            let sum: field = product[2 * i] + B * product[2 * i + 1] + incoming - W * add_carry[i];
+            if i < 2 { sum = sum + rem[i] - a[i]; }
+            assert_zero(active * sum);
+            incoming = add_carry[i];
+        }
+        assert_zero(active * add_carry[3]);
+        assert_zero(active * borrow[1]);
+        lookup RangeCheck16(d_byte[0] + B * d_byte[1] + W * borrow[0] - rem[0] - 1);
+        lookup RangeCheck16(d_byte[2] + B * d_byte[3] + W * borrow[1] - rem[1] - borrow[0]);
+
+        receive Registers(pc, fp, clk; active);
+        send Registers(pc + 2, fp, clk + 1; active);
+        receive MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        send MemoryBus(pc, clk, OPCODE, off0, off1, off2; active);
+        receive MemoryBus(pc + 1, prev_clock[0], off3, 0, 0, 0; active);
+        send MemoryBus(pc + 1, clk, off3, 0, 0, 0; active);
+        for i in 0..2 {
+            let av: field = a[i];
+            let bv: field = d_byte[2 * i] + B * d_byte[2 * i + 1];
+            receive MemoryBus(fp + off0 + i, prev_clock[1 + i], av, 0, 0, 0; active);
+            send MemoryBus(fp + off0 + i, clk, av, 0, 0, 0; active);
+            receive MemoryBus(fp + off1 + i, prev_clock[3 + i], bv, 0, 0, 0; active);
+            send MemoryBus(fp + off1 + i, clk, bv, 0, 0, 0; active);
+            // Quotient writes go to fp + off2 (+1); remainder writes go to fp + off3 (+1)
+            // (u32_store_div_fp_fp.rs:1304-1368).
+            receive MemoryBus(fp + off2 + i, prev_clock[5 + i], old_dst[i], 0, 0, 0; active);
+            send MemoryBus(fp + off2 + i, clk, q_byte[2 * i] + B * q_byte[2 * i + 1], 0, 0, 0; active);
+            receive MemoryBus(fp + off3 + i, prev_clock[7 + i], old_dst[2 + i], 0, 0, 0; active);
+            send MemoryBus(fp + off3 + i, clk, rem[i], 0, 0, 0; active);
+        }
+        // Upstream u32_store_div_fp_fp.rs:1471-1506 checks 7 clocks (omits op1_prev_clock_{lo,hi}).
+        for i in 0..9 {
+            if i < 3 || i >= 5 { lookup RangeCheck20(clk - prev_clock[i] - active); }
+        }
+
+        // Supply inbound tuples and absorb outgoing tuples in free aux sinks.
+        send Registers(pc, fp, clk; active);
+        receive Registers(out_registers[0], out_registers[1], out_registers[2]; active);
+        send MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        receive MemoryBus(out_inst0[0], out_inst0[1], out_inst0[2], out_inst0[3], out_inst0[4], out_inst0[5]; active);
+        send MemoryBus(pc + 1, prev_clock[0], off3, 0, 0, 0; active);
+        receive MemoryBus(out_inst1[0], out_inst1[1], out_inst1[2], out_inst1[3], out_inst1[4], out_inst1[5]; active);
+        for i in 0..2 {
+            send MemoryBus(fp + off0 + i, prev_clock[1 + i], a[i], 0, 0, 0; active);
+            receive MemoryBus(out_op0[6 * i], out_op0[6 * i + 1], out_op0[6 * i + 2],
+                              out_op0[6 * i + 3], out_op0[6 * i + 4], out_op0[6 * i + 5]; active);
+            send MemoryBus(fp + off1 + i, prev_clock[3 + i], b[i], 0, 0, 0; active);
+            receive MemoryBus(out_op1[6 * i], out_op1[6 * i + 1], out_op1[6 * i + 2],
+                              out_op1[6 * i + 3], out_op1[6 * i + 4], out_op1[6 * i + 5]; active);
+            send MemoryBus(fp + off2 + i, prev_clock[5 + i], old_dst[i], 0, 0, 0; active);
+            receive MemoryBus(out_dst_q[6 * i], out_dst_q[6 * i + 1], out_dst_q[6 * i + 2],
+                              out_dst_q[6 * i + 3], out_dst_q[6 * i + 4], out_dst_q[6 * i + 5]; active);
+            send MemoryBus(fp + off3 + i, prev_clock[7 + i], old_dst[2 + i], 0, 0, 0; active);
+            receive MemoryBus(out_dst_r[6 * i], out_dst_r[6 * i + 1], out_dst_r[6 * i + 2],
+                              out_dst_r[6 * i + 3], out_dst_r[6 * i + 4], out_dst_r[6 * i + 5]; active);
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

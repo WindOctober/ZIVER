@@ -1,0 +1,54 @@
+// Pico chips/alu/sub/{constraints,traces}.rs; gadgets/sub.rs.
+// One value slot; the external ALU bus is not balanced here.
+
+field KoalaBear;
+
+const W: int = 65536;
+public table U16Range(x: field) { predicate: range_u16(x); }
+
+table Sub {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_sub: bool;
+    pub b: [u16; 4];
+    pub c: [u16; 4];
+
+    wit a: [field; 4];
+
+    gen {
+        assume(is_real == is_sub);
+        if is_real == 0 {
+            for i in 0..4 { assume(b[i] == 0 && c[i] == 0); }
+            for i in 0..4 { a[i] = 0; }
+        } else {
+            let carry = 1;
+            for i in 0..4 {
+                let sum = int(b[i]) + W - 1 - int(c[i]) + carry;
+                a[i] = sum % W;
+                carry = sum / W;
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_sub);
+        assert_eq(mod_p(int(is_real)), mod_p(int(is_sub)));
+
+        let carry: field = 1;
+        let inv_w = inv(mod_p(W));
+        for i in 0..4 {
+            carry = (mod_p(b[i]) + W - 1 - mod_p(c[i]) - a[i] + carry) * inv_w;
+            when is_real {
+                assert_bool(carry);
+                lookup U16Range(a[i]);
+            }
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

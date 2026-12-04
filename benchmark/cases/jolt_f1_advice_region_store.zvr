@@ -1,0 +1,37 @@
+// Jolt (F1, patched upstream): RamStore omits advice-region write exclusion enforced by the executor.
+// Expected: INCONSISTENT (under)
+
+field BN254;
+
+table RamStore {
+    rows: 1;
+    observe_when: is_store;
+    pub is_store: bool;
+    pub addr: u32;
+    pub advice_start: u32;
+    pub advice_end: u32;
+    pub val: field;
+    wit written_val: field;
+
+    gen {
+        assume(advice_start < advice_end);
+        if is_store == 1 && addr >= advice_start && addr < advice_end {
+            reject();
+        } else {
+            written_val = val;
+        }
+    }
+
+    constraints {
+        assert_bool(is_store);
+        when is_store == 1 {
+            assert_eq(written_val, val);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

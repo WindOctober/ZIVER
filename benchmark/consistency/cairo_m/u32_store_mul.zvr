@@ -1,0 +1,186 @@
+// Cairo-M components/opcodes/u32_store_mul_fp_fp.rs: write_trace and evaluate.
+// Faithful single-row trace model with padding rows (`enabler == 0`), free aux
+// outgoing sinks, and exact upstream 5 RangeCheck20 lookups (upstream omits
+// `op1_prev_clock_{lo,hi}` at u32_store_mul_fp_fp.rs:1030-1055).
+
+field M31;
+
+const OPCODE: field = 17;
+const B: int = 256;
+
+public table RangeCheck8(x: field) { predicate: range_u8(x); }
+public table RangeCheck16(x: field) { predicate: range_u16(x); }
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clk: field);
+bus MemoryBus(addr: field, clk: field, v0: field, v1: field, v2: field, v3: field);
+
+table U32StoreMul {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clk: field;
+    pub off0: field;
+    pub off1: field;
+    pub off2: field;
+    pub a: [u16; 2];
+    pub b: [u16; 2];
+    // inst, op0_lo, op0_hi, op1_lo, op1_hi, dst_lo, dst_hi
+    pub prev_clock: [field; 7];
+    pub old_dst: [field; 2];
+
+    aux out_registers: [field; 3];
+    aux out_inst: [field; 6];
+    aux out_op0: [field; 12];
+    aux out_op1: [field; 12];
+    aux out_dst: [field; 12];
+
+    wit a_byte: [field; 4];
+    wit b_byte: [field; 4];
+    wit product: [field; 4];
+    wit carry: [field; 4];
+
+    gen {
+        for i in 0..3 { out_registers[i] = 0; }
+        for i in 0..6 { out_inst[i] = 0; }
+        for i in 0..12 { out_op0[i] = 0; out_op1[i] = 0; out_dst[i] = 0; }
+        for i in 0..4 {
+            a_byte[i] = 0;
+            b_byte[i] = 0;
+            product[i] = 0;
+            carry[i] = 0;
+        }
+
+        if enabler == 1 {
+            let a0: field = fp + off0;
+            let a1: field = a0 + 1;
+            let b0: field = fp + off1;
+            let b1: field = b0 + 1;
+            let d0: field = fp + off2;
+            let d1: field = d0 + 1;
+            assume(pc != a0 && pc != a1 && pc != b0 && pc != b1 && pc != d0 && pc != d1);
+            assume(a0 != b0 && a0 != b1 && a1 != b0 && a1 != b1);
+            assume(d0 != a0 && d0 != a1 && d0 != b0 && d0 != b1);
+            assume(d1 != a0 && d1 != a1 && d1 != b0 && d1 != b1);
+
+            // Global Cairo-M clocks stay in [0, 2^30) (no M31 wraparound), placed before reject().
+            assume(int(clk) < 1073741824);
+            for i in 0..7 {
+                assume(int(prev_clock[i]) < 1073741824);
+            }
+            for i in 0..7 {
+                let gap: int = int(clk) - int(prev_clock[i]);
+                if gap < 1 || gap > 1048576 {
+                    reject();
+                }
+            }
+
+            for i in 0..2 {
+                a_byte[2 * i] = int(a[i]) % B;
+                a_byte[2 * i + 1] = int(a[i]) / B;
+                b_byte[2 * i] = int(b[i]) % B;
+                b_byte[2 * i + 1] = int(b[i]) / B;
+            }
+            let raw0 = a_byte[0] * b_byte[0];
+            carry[0] = int(raw0) / B;
+            product[0] = raw0 - B * carry[0];
+            let raw1 = a_byte[0] * b_byte[1] + a_byte[1] * b_byte[0] + carry[0];
+            carry[1] = int(raw1) / B;
+            product[1] = raw1 - B * carry[1];
+            let raw2 = a_byte[0] * b_byte[2] + a_byte[1] * b_byte[1] + a_byte[2] * b_byte[0] + carry[1];
+            carry[2] = int(raw2) / B;
+            product[2] = raw2 - B * carry[2];
+            let raw3 = a_byte[0] * b_byte[3] + a_byte[1] * b_byte[2] + a_byte[2] * b_byte[1] + a_byte[3] * b_byte[0] + carry[2];
+            carry[3] = int(raw3) / B;
+            product[3] = raw3 - B * carry[3];
+
+            out_registers[0] = pc + 1;
+            out_registers[1] = fp;
+            out_registers[2] = clk + 1;
+            out_inst[0] = pc; out_inst[1] = clk; out_inst[2] = OPCODE;
+            out_inst[3] = off0; out_inst[4] = off1; out_inst[5] = off2;
+            for i in 0..2 {
+                out_op0[6 * i] = fp + off0 + i;
+                out_op0[6 * i + 1] = clk;
+                out_op0[6 * i + 2] = a_byte[2 * i] + B * a_byte[2 * i + 1];
+                out_op1[6 * i] = fp + off1 + i;
+                out_op1[6 * i + 1] = clk;
+                out_op1[6 * i + 2] = b_byte[2 * i] + B * b_byte[2 * i + 1];
+                out_dst[6 * i] = fp + off2 + i;
+                out_dst[6 * i + 1] = clk;
+                out_dst[6 * i + 2] = product[2 * i] + B * product[2 * i + 1];
+            }
+        } else {
+            assume(pc == 0 && fp == 0 && clk == 0 && off0 == 0 && off1 == 0 && off2 == 0);
+            assume(a[0] == 0 && a[1] == 0 && b[0] == 0 && b[1] == 0 && old_dst[0] == 0 && old_dst[1] == 0);
+            for i in 0..7 { assume(prev_clock[i] == 0); }
+        }
+    }
+
+    constraints {
+        assert_bool(enabler);
+        let active: field = mod_p(int(enabler));
+        let raw0 = a_byte[0] * b_byte[0];
+        let raw1 = a_byte[0] * b_byte[1] + a_byte[1] * b_byte[0] + carry[0];
+        let raw2 = a_byte[0] * b_byte[2] + a_byte[1] * b_byte[1] + a_byte[2] * b_byte[0] + carry[1];
+        let raw3 = a_byte[0] * b_byte[3] + a_byte[1] * b_byte[2] + a_byte[2] * b_byte[1] + a_byte[3] * b_byte[0] + carry[2];
+        assert_zero(active * (raw0 - B * carry[0] - product[0]));
+        assert_zero(active * (raw1 - B * carry[1] - product[1]));
+        assert_zero(active * (raw2 - B * carry[2] - product[2]));
+        assert_zero(active * (raw3 - B * carry[3] - product[3]));
+        for i in 0..4 {
+            lookup RangeCheck8(a_byte[i]);
+            lookup RangeCheck8(b_byte[i]);
+            lookup RangeCheck8(product[i]);
+        }
+        lookup RangeCheck16(254 - carry[0]);
+        lookup RangeCheck16(509 - carry[1]);
+        lookup RangeCheck16(764 - carry[2]);
+        lookup RangeCheck16(1019 - carry[3]);
+
+        receive Registers(pc, fp, clk; active);
+        send Registers(pc + 1, fp, clk + 1; active);
+        receive MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        send MemoryBus(pc, clk, OPCODE, off0, off1, off2; active);
+        for i in 0..2 {
+            let av: field = a_byte[2 * i] + B * a_byte[2 * i + 1];
+            let bv: field = b_byte[2 * i] + B * b_byte[2 * i + 1];
+            receive MemoryBus(fp + off0 + i, prev_clock[1 + i], av, 0, 0, 0; active);
+            send MemoryBus(fp + off0 + i, clk, av, 0, 0, 0; active);
+            receive MemoryBus(fp + off1 + i, prev_clock[3 + i], bv, 0, 0, 0; active);
+            send MemoryBus(fp + off1 + i, clk, bv, 0, 0, 0; active);
+            receive MemoryBus(fp + off2 + i, prev_clock[5 + i], old_dst[i], 0, 0, 0; active);
+            send MemoryBus(fp + off2 + i, clk, product[2 * i] + B * product[2 * i + 1], 0, 0, 0; active);
+        }
+        // Upstream u32_store_mul_fp_fp.rs:1030-1055 checks 5 clocks (omits op1_prev_clock_{lo,hi}).
+        for i in 0..7 {
+            if i < 3 || i >= 5 {
+                lookup RangeCheck20(clk - prev_clock[i] - active);
+            }
+        }
+
+        // Supply inbound tuples and absorb outgoing tuples in free aux sinks.
+        send Registers(pc, fp, clk; active);
+        receive Registers(out_registers[0], out_registers[1], out_registers[2]; active);
+        send MemoryBus(pc, prev_clock[0], OPCODE, off0, off1, off2; active);
+        receive MemoryBus(out_inst[0], out_inst[1], out_inst[2], out_inst[3], out_inst[4], out_inst[5]; active);
+        for i in 0..2 {
+            send MemoryBus(fp + off0 + i, prev_clock[1 + i], a[i], 0, 0, 0; active);
+            receive MemoryBus(out_op0[6 * i], out_op0[6 * i + 1], out_op0[6 * i + 2],
+                              out_op0[6 * i + 3], out_op0[6 * i + 4], out_op0[6 * i + 5]; active);
+            send MemoryBus(fp + off1 + i, prev_clock[3 + i], b[i], 0, 0, 0; active);
+            receive MemoryBus(out_op1[6 * i], out_op1[6 * i + 1], out_op1[6 * i + 2],
+                              out_op1[6 * i + 3], out_op1[6 * i + 4], out_op1[6 * i + 5]; active);
+            send MemoryBus(fp + off2 + i, prev_clock[5 + i], old_dst[i], 0, 0, 0; active);
+            receive MemoryBus(out_dst[6 * i], out_dst[6 * i + 1], out_dst[6 * i + 2],
+                              out_dst[6 * i + 3], out_dst[6 * i + 4], out_dst[6 * i + 5]; active);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

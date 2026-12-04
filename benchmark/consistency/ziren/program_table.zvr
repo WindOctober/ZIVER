@@ -1,0 +1,45 @@
+// program/mod.rs — committed instruction row and per-PC execution count.
+// The Program bus uses the InstructionCols serialization order.
+field KoalaBear;
+
+bus Program(pc: field, opcode: field, op_a: field, b0: field, b1: field, b2: field, b3: field,
+            c0: field, c1: field, c2: field, c3: field,
+            op_a_0: field, imm_b: field, imm_c: field);
+
+table ProgramTable {
+    rows: 1;
+    pub is_real: bool;
+    pub pc_base: field;
+    pub instruction_index: field;
+    pub opcode: field;
+    pub op_a: field;
+    pub op_b: [u8; 4];
+    pub op_c: [u8; 4];
+    pub op_a_0: bool;
+    pub imm_b: bool;
+    pub imm_c: bool;
+    pub pc: field;
+    pub lookup_count: field;
+    wit multiplicity: field;
+
+    gen {
+        if is_real == 1 {
+            assume(pc == mod_p(int(pc_base) + 4*int(instruction_index)));
+            if op_a == 0 { assume(op_a_0 == 1); } else { assume(op_a_0 == 0); }
+        } else {
+            assume(pc == 0);
+            assume(opcode == 0 && op_a == 0);
+            for i in 0..4 { assume(op_b[i] == 0 && op_c[i] == 0); }
+            assume(op_a_0 == 0 && imm_b == 0 && imm_c == 0 && lookup_count == 0);
+        }
+        multiplicity = lookup_count;
+    }
+
+    constraints {
+        receive Program(pc, opcode, op_a, op_b[0], op_b[1], op_b[2], op_b[3],
+                        op_c[0], op_c[1], op_c[2], op_c[3], op_a_0, imm_b, imm_c; multiplicity);
+        send Program(pc, opcode, op_a, op_b[0], op_b[1], op_b[2], op_b[3],
+                     op_c[0], op_c[1], op_c[2], op_c[3], op_a_0, imm_b, imm_c; lookup_count);
+    }
+}
+verify { mode: both; solver: z3_nia; scope: trace; }

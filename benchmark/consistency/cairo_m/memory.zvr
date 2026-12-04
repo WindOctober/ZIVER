@@ -1,0 +1,75 @@
+// Cairo-M components/memory.rs: initial/final memory and Merkle leaves.
+
+field M31;
+
+bus MemoryBus(address: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+bus Merkle(index: field, depth: field, value: field, root: field);
+
+table Memory {
+    rows: 1;
+    observe_when: enabler;
+    // Imported tree height, shared by generation and AIR.
+    pub TREE_HEIGHT: field;
+    pub enabler: field;
+    pub boundary_address: field;
+    pub boundary_clock: field;
+    pub boundary_value: [field; 4];
+    pub boundary_multiplicity: field;
+    pub initial_entry: bool;
+    pub initial_root: field;
+    pub final_root: field;
+
+    aux out_memory: [field; 6];
+    wit address: field;
+    wit clock: field;
+    wit value: [field; 4];
+    wit multiplicity: field;
+    wit root: field;
+
+    gen {
+        if enabler == 0 {
+            assume(boundary_address == 0 && boundary_clock == 0 && boundary_multiplicity == 0);
+            for i in 0..4 { assume(boundary_value[i] == 0); }
+            root = 0;
+        } else {
+            assume(enabler == 1);
+            if initial_entry == 1 {
+                root = initial_root;
+            } else {
+                root = final_root;
+            }
+        }
+
+        address = boundary_address;
+        clock = boundary_clock;
+        multiplicity = boundary_multiplicity;
+        for i in 0..4 { value[i] = boundary_value[i]; }
+
+        out_memory[0] = address;
+        out_memory[1] = clock;
+        for i in 0..4 { out_memory[2 + i] = value[i]; }
+    }
+
+    constraints {
+        assert_zero(enabler * (1 - enabler));
+        send MemoryBus(address, clock, value[0], value[1], value[2], value[3]; multiplicity);
+        for i in 0..4 {
+            receive Merkle(4 * address + i, TREE_HEIGHT, value[i], root; enabler);
+        }
+
+        // Absorb the emitted memory tuple and supply the incoming Merkle leaves.
+        receive MemoryBus(out_memory[0], out_memory[1], out_memory[2], out_memory[3],
+                          out_memory[4], out_memory[5]; boundary_multiplicity);
+        let boundary_root: field = mod_p(int(initial_entry)) * initial_root
+            + (1 - mod_p(int(initial_entry))) * final_root;
+        for i in 0..4 {
+            send Merkle(4 * boundary_address + i, TREE_HEIGHT, boundary_value[i], boundary_root; enabler);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

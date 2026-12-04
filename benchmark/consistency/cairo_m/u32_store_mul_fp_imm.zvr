@@ -1,0 +1,228 @@
+// Cairo-M components/opcodes/u32_store_mul_fp_imm.rs: write_trace and evaluate.
+
+field M31;
+
+const MAX_CARRY_0: field = 254;
+const MAX_CARRY_1: field = 509;
+const MAX_CARRY_2: field = 764;
+const MAX_CARRY_3: field = 1019;
+const U32_STORE_MUL_FP_IMM: field = 21;
+
+public table RangeCheck8(x: field) { predicate: range_u8(x); }
+public table RangeCheck16(x: field) { predicate: range_u16(x); }
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(address: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table U32StoreMulFpImm {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: field;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub src_off: field;
+    pub dst_off: field;
+    pub op0_prev_clock_lo: field;
+    pub op0_prev_clock_hi: field;
+    pub dst_prev_val_lo: field;
+    pub dst_prev_val_hi: field;
+    pub dst_prev_clock_lo: field;
+    pub dst_prev_clock_hi: field;
+    pub op0_val_lo: field;
+    pub op0_val_hi: field;
+    pub imm_lo: field;
+    pub imm_hi: field;
+
+    aux out_registers: [field; 3];
+    aux out_inst0: [field; 6];
+    aux out_inst1: [field; 6];
+    aux out_src_lo: [field; 6];
+    aux out_src_hi: [field; 6];
+    aux out_dst_lo: [field; 6];
+    aux out_dst_hi: [field; 6];
+    wit imm_0: field;
+    wit imm_1: field;
+    wit imm_2: field;
+    wit imm_3: field;
+    wit op0_0: field;
+    wit op0_1: field;
+    wit op0_2: field;
+    wit op0_3: field;
+    wit res_0: field;
+    wit res_1: field;
+    wit res_2: field;
+    wit res_3: field;
+    wit carry_0: field;
+    wit carry_1: field;
+    wit carry_2: field;
+    wit carry_3: field;
+
+    gen {
+        if enabler == 0 {
+            assume(pc == 0);
+            assume(fp == 0);
+            assume(clock == 0);
+            assume(inst_prev_clock == 0);
+            assume(src_off == 0);
+            assume(dst_off == 0);
+            assume(op0_prev_clock_lo == 0);
+            assume(op0_prev_clock_hi == 0);
+            assume(dst_prev_val_lo == 0);
+            assume(dst_prev_val_hi == 0);
+            assume(dst_prev_clock_lo == 0);
+            assume(dst_prev_clock_hi == 0);
+            assume(op0_val_lo == 0);
+            assume(op0_val_hi == 0);
+            assume(imm_lo == 0);
+            assume(imm_hi == 0);
+        } else {
+            assume(enabler == 1);
+            assume(int(op0_val_lo) < 65536);
+            assume(int(op0_val_hi) < 65536);
+            assume(int(imm_lo) < 65536);
+            assume(int(imm_hi) < 65536);
+            assume(int(clock) - int(inst_prev_clock) >= 1 && int(clock) - int(inst_prev_clock) <= 1048576);
+            assume(int(clock) - int(op0_prev_clock_lo) >= 1 && int(clock) - int(op0_prev_clock_lo) <= 1048576);
+            assume(int(clock) - int(op0_prev_clock_hi) >= 1 && int(clock) - int(op0_prev_clock_hi) <= 1048576);
+            assume(int(clock) - int(dst_prev_clock_lo) >= 1 && int(clock) - int(dst_prev_clock_lo) <= 1048576);
+            assume(int(clock) - int(dst_prev_clock_hi) >= 1 && int(clock) - int(dst_prev_clock_hi) <= 1048576);
+            // Single-cycle MemoryBus invariant: distinct slots accessed at the same `clock` do not alias.
+            assume(pc != fp + src_off && pc != fp + src_off + 1 && pc != fp + dst_off && pc != fp + dst_off + 1);
+            assume(pc + 1 != fp + src_off && pc + 1 != fp + src_off + 1 && pc + 1 != fp + dst_off && pc + 1 != fp + dst_off + 1);
+            assume(src_off != dst_off && src_off != dst_off + 1 && src_off + 1 != dst_off);
+        }
+
+        op0_0 = int(op0_val_lo) % 256;
+        op0_1 = int(op0_val_lo) / 256;
+        op0_2 = int(op0_val_hi) % 256;
+        op0_3 = int(op0_val_hi) / 256;
+        imm_0 = int(imm_lo) % 256;
+        imm_1 = int(imm_lo) / 256;
+        imm_2 = int(imm_hi) % 256;
+        imm_3 = int(imm_hi) / 256;
+        let sum_0: field = op0_0 * imm_0;
+        carry_0 = int(sum_0) / 256;
+        res_0 = sum_0 - carry_0 * 256;
+        let sum_1: field = op0_0 * imm_1 + op0_1 * imm_0 + carry_0;
+        carry_1 = int(sum_1) / 256;
+        res_1 = sum_1 - carry_1 * 256;
+        let sum_2: field = op0_0 * imm_2 + op0_1 * imm_1 + op0_2 * imm_0 + carry_1;
+        carry_2 = int(sum_2) / 256;
+        res_2 = sum_2 - carry_2 * 256;
+        let sum_3: field = op0_0 * imm_3 + op0_1 * imm_2 + op0_2 * imm_1 + op0_3 * imm_0 + carry_2;
+        carry_3 = int(sum_3) / 256;
+        res_3 = sum_3 - carry_3 * 256;
+
+        // Copy the AIR sends into the boundary sinks.
+        let opcode: field = U32_STORE_MUL_FP_IMM;
+        out_registers[0] = pc + 1 + 1;
+        out_registers[1] = fp;
+        out_registers[2] = clock + 1;
+        out_inst0[0] = pc;
+        out_inst0[1] = clock;
+        out_inst0[2] = opcode;
+        out_inst0[3] = src_off;
+        out_inst0[4] = imm_0 + imm_1 * 256;
+        out_inst0[5] = imm_2 + imm_3 * 256;
+        out_inst1[0] = pc + 1;
+        out_inst1[1] = clock;
+        out_inst1[2] = dst_off;
+        for i in 3..6 { out_inst1[i] = 0; }
+        out_src_lo[0] = fp + src_off;
+        out_src_lo[1] = clock;
+        out_src_lo[2] = op0_0 + op0_1 * 256;
+        for i in 3..6 { out_src_lo[i] = 0; }
+        out_src_hi[0] = fp + src_off + 1;
+        out_src_hi[1] = clock;
+        out_src_hi[2] = op0_2 + op0_3 * 256;
+        for i in 3..6 { out_src_hi[i] = 0; }
+        out_dst_lo[0] = fp + dst_off;
+        out_dst_lo[1] = clock;
+        out_dst_lo[2] = res_0 + res_1 * 256;
+        for i in 3..6 { out_dst_lo[i] = 0; }
+        out_dst_hi[0] = fp + dst_off + 1;
+        out_dst_hi[1] = clock;
+        out_dst_hi[2] = res_2 + res_3 * 256;
+        for i in 3..6 { out_dst_hi[i] = 0; }
+    }
+
+    constraints {
+        let max_carry_0: field = MAX_CARRY_0;
+        let max_carry_1: field = MAX_CARRY_1;
+        let max_carry_2: field = MAX_CARRY_2;
+        let max_carry_3: field = MAX_CARRY_3;
+        let opcode: field = U32_STORE_MUL_FP_IMM;
+
+        assert_zero(enabler * (1 - enabler));
+        assert_zero(enabler * (res_0 - (op0_0 * imm_0 - carry_0 * 256)));
+        assert_zero(enabler * (res_1 - (op0_0 * imm_1 + op0_1 * imm_0 + carry_0 - carry_1 * 256)));
+        assert_zero(enabler * (res_2 - (op0_0 * imm_2 + op0_1 * imm_1 + op0_2 * imm_0 + carry_1 - carry_2 * 256)));
+        assert_zero(enabler * (res_3 - (op0_0 * imm_3 + op0_1 * imm_2 + op0_2 * imm_1 + op0_3 * imm_0 + carry_2 - carry_3 * 256)));
+
+        receive Registers(pc, fp, clock; enabler);
+        send Registers(pc + 1 + 1, fp, clock + 1; enabler);
+        receive MemoryBus(pc, inst_prev_clock, opcode, src_off, imm_0 + imm_1 * 256, imm_2 + imm_3 * 256; enabler);
+        send MemoryBus(pc, clock, opcode, src_off, imm_0 + imm_1 * 256, imm_2 + imm_3 * 256; enabler);
+        receive MemoryBus(pc + 1, inst_prev_clock, dst_off, 0, 0, 0; enabler);
+        send MemoryBus(pc + 1, clock, dst_off, 0, 0, 0; enabler);
+        receive MemoryBus(fp + src_off, op0_prev_clock_lo, op0_0 + op0_1 * 256, 0, 0, 0; enabler);
+        send MemoryBus(fp + src_off, clock, op0_0 + op0_1 * 256, 0, 0, 0; enabler);
+        receive MemoryBus(fp + src_off + 1, op0_prev_clock_hi, op0_2 + op0_3 * 256, 0, 0, 0; enabler);
+        send MemoryBus(fp + src_off + 1, clock, op0_2 + op0_3 * 256, 0, 0, 0; enabler);
+        receive MemoryBus(fp + dst_off, dst_prev_clock_lo, dst_prev_val_lo, 0, 0, 0; enabler);
+        send MemoryBus(fp + dst_off, clock, res_0 + res_1 * 256, 0, 0, 0; enabler);
+        receive MemoryBus(fp + dst_off + 1, dst_prev_clock_hi, dst_prev_val_hi, 0, 0, 0; enabler);
+        send MemoryBus(fp + dst_off + 1, clock, res_2 + res_3 * 256, 0, 0, 0; enabler);
+        lookup RangeCheck8(op0_0);
+        lookup RangeCheck8(op0_1);
+        lookup RangeCheck8(op0_2);
+        lookup RangeCheck8(op0_3);
+        lookup RangeCheck8(imm_0);
+        lookup RangeCheck8(imm_1);
+        lookup RangeCheck8(imm_2);
+        lookup RangeCheck8(imm_3);
+        lookup RangeCheck8(res_0);
+        lookup RangeCheck8(res_1);
+        lookup RangeCheck8(res_2);
+        lookup RangeCheck8(res_3);
+        lookup RangeCheck16(max_carry_0 - carry_0);
+        lookup RangeCheck16(max_carry_1 - carry_1);
+        lookup RangeCheck16(max_carry_2 - carry_2);
+        lookup RangeCheck16(max_carry_3 - carry_3);
+        lookup RangeCheck20(clock - inst_prev_clock - enabler);
+        lookup RangeCheck20(clock - op0_prev_clock_lo - enabler);
+        lookup RangeCheck20(clock - op0_prev_clock_hi - enabler);
+        lookup RangeCheck20(clock - dst_prev_clock_lo - enabler);
+        lookup RangeCheck20(clock - dst_prev_clock_hi - enabler);
+
+        // Supply public inputs and absorb outgoing tuples in aux sinks.
+        send Registers(pc, fp, clock; enabler);
+        receive Registers(out_registers[0], out_registers[1], out_registers[2]; enabler);
+        send MemoryBus(pc, inst_prev_clock, opcode, src_off, imm_lo, imm_hi; enabler);
+        receive MemoryBus(out_inst0[0], out_inst0[1], out_inst0[2],
+                          out_inst0[3], out_inst0[4], out_inst0[5]; enabler);
+        send MemoryBus(pc + 1, inst_prev_clock, dst_off, 0, 0, 0; enabler);
+        receive MemoryBus(out_inst1[0], out_inst1[1], out_inst1[2],
+                          out_inst1[3], out_inst1[4], out_inst1[5]; enabler);
+        send MemoryBus(fp + src_off, op0_prev_clock_lo, op0_val_lo, 0, 0, 0; enabler);
+        receive MemoryBus(out_src_lo[0], out_src_lo[1], out_src_lo[2],
+                          out_src_lo[3], out_src_lo[4], out_src_lo[5]; enabler);
+        send MemoryBus(fp + src_off + 1, op0_prev_clock_hi, op0_val_hi, 0, 0, 0; enabler);
+        receive MemoryBus(out_src_hi[0], out_src_hi[1], out_src_hi[2],
+                          out_src_hi[3], out_src_hi[4], out_src_hi[5]; enabler);
+        send MemoryBus(fp + dst_off, dst_prev_clock_lo, dst_prev_val_lo, 0, 0, 0; enabler);
+        receive MemoryBus(out_dst_lo[0], out_dst_lo[1], out_dst_lo[2],
+                          out_dst_lo[3], out_dst_lo[4], out_dst_lo[5]; enabler);
+        send MemoryBus(fp + dst_off + 1, dst_prev_clock_hi, dst_prev_val_hi, 0, 0, 0; enabler);
+        receive MemoryBus(out_dst_hi[0], out_dst_hi[1], out_dst_hi[2],
+                          out_dst_hi[3], out_dst_hi[4], out_dst_hi[5]; enabler);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

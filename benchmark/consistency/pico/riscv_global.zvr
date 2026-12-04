@@ -1,0 +1,467 @@
+// tools/pico/vm/src/chips/chips/riscv_global/{columns,constraints,traces}.rs
+// Two adjacent entries; lift/Poseidon2 and field-specific septic parameters are boundary inputs.
+// The scan generator models affine results and takes the corresponding division result as input.
+field KoalaBear;
+
+const HALF_PLUS_ONE: int = 1065353217;
+public table U16Range(x: field) { predicate: range_u16(x); }
+public table U8Range(x: field) { predicate: int(x) < 256; }
+public table KindRange(x: field) { predicate: int(x) < 64; }
+bus Global(m0: field, m1: field, m2: field, m3: field, m4: field, m5: field, m6: field, m7: field,
+           is_send: field, is_receive: field, kind: field);
+bus Poseidon2(input: [field; 16], output: [field; 16]);
+
+table RiscvGlobal {
+    rows: 1;
+    observe_when: is_real[0] || is_real[1];
+    pub is_real: [bool; 2];
+    pub is_receive: [bool; 2];
+    pub is_send: [bool; 2];
+    pub starts_trace: bool;
+    pub message: [field; 16];
+    pub kind: [field; 2];
+
+    pub reduction: [field; 7];
+    pub origin_x: [field; 7];
+    pub origin_y: [field; 7];
+    pub dummy_x: [field; 7];
+    pub dummy_y: [field; 7];
+    pub prefix_x: [field; 7];
+    pub prefix_y: [field; 7];
+    pub lift_offset: [u8; 2];
+    pub lift_y: [field; 14];
+    pub hash_0: [field; 16];
+    pub hash_1: [field; 16];
+    pub affine_slope: [field; 14];
+
+    aux message_lo: [field; 2];
+    aux message_hi: [field; 2];
+    aux offset_bit: [field; 16];
+    aux y6_bit: [field; 60];
+    aux y6_range_inv: [field; 2];
+    aux poseidon_input: [field; 32];
+    aux poseidon_output: [field; 32];
+    aux point_x: [field; 14];
+    aux point_y: [field; 14];
+    aux initial_x: [field; 14];
+    aux initial_y: [field; 14];
+    aux checker: [field; 14];
+    aux cumulative_x: [field; 14];
+    aux cumulative_y: [field; 14];
+    wit observed_x: [field; 14];
+    wit observed_y: [field; 14];
+
+    gen {
+        assume(is_real[0] || !is_real[1]);
+        // Full-system Pico invariant (emulator/mod.rs:1457-1464,1794; local/traces.rs:226-230):
+        // every real non-empty chunk emits at least one global lookup event, so row 0 is real.
+        assume(!starts_trace || is_real[0]);
+        // KoalaBear septic extension & curve constants (septic/fields/koalabear.rs:9,55-69).
+        assume(reduction[0] == 2 && reduction[1] == 0 && reduction[2] == 0 && reduction[3] == 0 &&
+               reduction[4] == 0 && reduction[5] == 0 && reduction[6] == 2130706431);
+        assume(origin_x[0] == 1282297783 && origin_x[1] == 884251427 && origin_x[2] == 1390186945 &&
+               origin_x[3] == 132125341 && origin_x[4] == 714101915 && origin_x[5] == 511950180 &&
+               origin_x[6] == 1023825808);
+        assume(origin_y[0] == 1188614483 && origin_y[1] == 1724750090 && origin_y[2] == 1138584195 &&
+               origin_y[3] == 1198897381 && origin_y[4] == 1166527600 && origin_y[5] == 679696589 &&
+               origin_y[6] == 864127960);
+        assume(dummy_x[0] == 546938927 && dummy_x[1] == 1509379008 && dummy_x[2] == 230266369 &&
+               dummy_x[3] == 757535510 && dummy_x[4] == 1712632789 && dummy_x[5] == 595785706 &&
+               dummy_x[6] == 1272488796);
+        assume(dummy_y[0] == 585969973 && dummy_y[1] == 1703627363 && dummy_y[2] == 1435009742 &&
+               dummy_y[3] == 276846985 && dummy_y[4] == 544259301 && dummy_y[5] == 968414589 &&
+               dummy_y[6] == 67451462);
+        // Poseidon2 determinism: equal 8-word hash inputs produce equal 16-word outputs.
+        if is_real[0] && is_real[1] {
+            let same_in = (message[0] + 16777216 * kind[0] == message[8] + 16777216 * kind[1]) &&
+                          (message[1] == message[9]) && (message[2] == message[10]) &&
+                          (message[3] == message[11]) && (message[4] == message[12]) &&
+                          (message[5] == message[13]) && (message[6] == message[14]) &&
+                          (message[7] + 65536 * mod_p(lift_offset[0]) == message[15] + 65536 * mod_p(lift_offset[1]));
+            if same_in {
+                for i in 0..16 { assume(hash_0[i] == hash_1[i]); }
+            }
+        }
+        let running_x = prefix_x;
+        let running_y = prefix_y;
+        if starts_trace {
+            running_x = origin_x; running_y = origin_y;
+            if !is_real[0] { running_x = dummy_x; running_y = dummy_y; }
+        }
+        for r in 0..2 {
+            let m = 8*r;
+            let q = 7*r;
+            let h = 16*r;
+            let point = dummy_x;
+            let py = dummy_y;
+            message_lo[r] = 0; message_hi[r] = 0; y6_range_inv[r] = 0;
+            for i in 0..8 { offset_bit[m+i] = 0; }
+            for i in 0..30 { y6_bit[30*r+i] = 0; }
+            for i in 0..16 { poseidon_input[h+i] = 0; poseidon_output[h+i] = 0; }
+            if is_real[r] {
+                assume(is_send[r] != is_receive[r]);
+                assume(int(message[m]) < 16777216 && int(message[m+7]) < 65536 && int(kind[r]) < 64);
+                message_lo[r] = int(message[m]) % 65536;
+                message_hi[r] = (int(message[m])/65536) % 256;
+                let off = int(lift_offset[r]);
+                for i in 0..8 { offset_bit[m+i] = off % 2; off = off / 2; }
+                poseidon_input[h] = message[m]+16777216*kind[r];
+                for i in 1..7 { poseidon_input[h+i] = message[m+i]; }
+                poseidon_input[h+7] = message[m+7]+65536*mod_p(lift_offset[r]);
+                for i in 0..16 {
+                    poseidon_output[h+i] = hash_0[i];
+                    if r == 1 { poseidon_output[h+i] = hash_1[i]; }
+                }
+                for i in 0..7 { point[i] = poseidon_output[h+i]; py[i] = lift_y[q+i]; }
+                let y6 = int(py[6])-1;
+                if is_send[r] { y6 = int(py[6])-HALF_PLUS_ONE; }
+                assume(y6 >= 0 && y6 < HALF_PLUS_ONE-1);
+                let top: field = 0;
+                for i in 0..30 {
+                    y6_bit[30*r+i] = y6 % 2;
+                    y6 = y6 / 2;
+                    if i >= 23 { top = top + y6_bit[30*r+i]; }
+                }
+                y6_range_inv[r] = inv(top-7);
+            } else {
+                assume(!is_receive[r] && !is_send[r] && kind[r] == 0);
+                for i in 0..8 { assume(message[m+i] == 0); }
+            }
+            for i in 0..7 {
+                initial_x[q+i] = running_x[i]; initial_y[q+i] = running_y[i];
+                point_x[q+i] = point[i]; point_y[q+i] = py[i];
+            }
+            let xx = reduction;
+            for i in 0..7 { xx[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = xx[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    xx[i] = xx[i-1] + carry_out*reduction[i] + point[i]*point[d];
+                }
+                xx[0] = carry_out*reduction[0] + point[0]*point[d];
+            }
+            let xxx = reduction;
+            for i in 0..7 { xxx[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = xxx[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    xxx[i] = xxx[i-1] + carry_out*reduction[i] + xx[i]*point[d];
+                }
+                xxx[0] = carry_out*reduction[0] + xx[0]*point[d];
+            }
+            let yy = reduction;
+            for i in 0..7 { yy[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = yy[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    yy[i] = yy[i-1] + carry_out*reduction[i] + py[i]*py[d];
+                }
+                yy[0] = carry_out*reduction[0] + py[0]*py[d];
+            }
+            for i in 0..7 {
+                let rhs = xxx[i]+2*point[i];
+                // KoalaBear curve: y^2 = x^3 + 2x + 611*z^5 (septic/fields/koalabear.rs:79-92).
+                if i == 5 { rhs = rhs+611; }
+                assume(yy[i] == rhs);
+            }
+            let dx = reduction;
+            let dy = reduction;
+            for i in 0..7 { dx[i] = point[i]-running_x[i]; dy[i] = py[i]-running_y[i]; }
+            if is_real[r] {
+                let slope = reduction;
+                let same_x = 1;
+                for i in 0..7 {
+                    slope[i] = affine_slope[q+i];
+                    if dx[i] != 0 { same_x = 0; }
+                }
+                // Upstream incomplete affine addition assumes distinct x-coordinates
+                // (guaranteed by Poseidon2 collision resistance in septic/curve.rs).
+                assume(same_x == 0);
+                let slope_dx = reduction;
+                for i in 0..7 { slope_dx[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = slope_dx[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        slope_dx[i] = slope_dx[i-1] + carry_out*reduction[i] + slope[i]*dx[d];
+                    }
+                    slope_dx[0] = carry_out*reduction[0] + slope[0]*dx[d];
+                }
+                let slope_sq = reduction;
+                for i in 0..7 { slope_sq[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = slope_sq[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        slope_sq[i] = slope_sq[i-1] + carry_out*reduction[i] + slope[i]*slope[d];
+                    }
+                    slope_sq[0] = carry_out*reduction[0] + slope[0]*slope[d];
+                }
+                let in_minus_out = reduction;
+                for i in 0..7 {
+                    assume(slope_dx[i] == dy[i]);
+                    let x_sum = slope_sq[i]-running_x[i]-point[i];
+                    in_minus_out[i] = running_x[i]-x_sum;
+                    running_x[i] = x_sum;
+                    checker[q+i] = 0;
+                }
+                let slope_x = reduction;
+                for i in 0..7 { slope_x[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = slope_x[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        slope_x[i] = slope_x[i-1] + carry_out*reduction[i] + slope[i]*in_minus_out[d];
+                    }
+                    slope_x[0] = carry_out*reduction[0] + slope[0]*in_minus_out[d];
+                }
+                for i in 0..7 { running_y[i] = slope_x[i]-running_y[i]; }
+            } else {
+                let x_sum = reduction;
+                for i in 0..7 { x_sum[i] = 2*running_x[i]+point[i]; }
+                let dx_sq = reduction;
+                for i in 0..7 { dx_sq[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = dx_sq[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        dx_sq[i] = dx_sq[i-1] + carry_out*reduction[i] + dx[i]*dx[d];
+                    }
+                    dx_sq[0] = carry_out*reduction[0] + dx[0]*dx[d];
+                }
+                let dy_sq = reduction;
+                for i in 0..7 { dy_sq[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = dy_sq[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        dy_sq[i] = dy_sq[i-1] + carry_out*reduction[i] + dy[i]*dy[d];
+                    }
+                    dy_sq[0] = carry_out*reduction[0] + dy[0]*dy[d];
+                }
+                let x_term = reduction;
+                for i in 0..7 { x_term[i] = 0; }
+                for j in 0..7 {
+                    let d = 6-j;
+                    let carry_out = x_term[6];
+                    for k in 0..6 {
+                        let i = 6-k;
+                        x_term[i] = x_term[i-1] + carry_out*reduction[i] + dx_sq[i]*x_sum[d];
+                    }
+                    x_term[0] = carry_out*reduction[0] + dx_sq[0]*x_sum[d];
+                }
+                for i in 0..7 { checker[q+i] = x_term[i]-dy_sq[i]; }
+            }
+            for i in 0..7 {
+                cumulative_x[q+i] = running_x[i]; cumulative_y[q+i] = running_y[i];
+                observed_x[q+i] = mod_p(int(is_real[r]))*running_x[i];
+                observed_y[q+i] = mod_p(int(is_real[r]))*running_y[i];
+            }
+        }
+    }
+
+    constraints {
+        when !is_real[0] { assert_zero(mod_p(int(is_real[1]))); }
+        for i in 0..7 {
+            when starts_trace {
+                assert_eq(initial_x[i], origin_x[i]); assert_eq(initial_y[i], origin_y[i]);
+            }
+            when !starts_trace {
+                assert_eq(initial_x[i], prefix_x[i]); assert_eq(initial_y[i], prefix_y[i]);
+            }
+            assert_eq(initial_x[7+i], cumulative_x[i]);
+            assert_eq(initial_y[7+i], cumulative_y[i]);
+        }
+        for r in 0..2 {
+            let q = 7*r;
+            let m = 8*r;
+            let h = 16*r;
+            let mult = mod_p(int(is_real[r]));
+            let send_flag = mod_p(int(is_send[r]));
+            let receive_flag = mod_p(int(is_receive[r]));
+            assert_bool(is_real[r]);
+            receive Global(message[m], message[m+1], message[m+2], message[m+3],
+                           message[m+4], message[m+5], message[m+6], message[m+7],
+                           send_flag, receive_flag, kind[r]; mult);
+            send Global(message[m], message[m+1], message[m+2], message[m+3],
+                        message[m+4], message[m+5], message[m+6], message[m+7],
+                        send_flag, receive_flag, kind[r]; mult);
+
+            let off: field = 0;
+            let w: field = 1;
+            for i in 0..8 {
+                assert_bool(offset_bit[m+i]);
+                off = off + w*offset_bit[m+i];
+                w = 2*w;
+            }
+            let expected_input = hash_0;
+            let expected_output = hash_0;
+            if r == 1 { expected_output = hash_1; }
+            for i in 0..16 { expected_input[i] = 0; }
+            expected_input[0] = message[m]+16777216*kind[r];
+            for i in 1..7 { expected_input[i] = message[m+i]; }
+            expected_input[7] = message[m+7]+65536*mod_p(lift_offset[r]);
+            let trial = expected_input;
+            let input = expected_input;
+            let output = expected_output;
+            trial[7] = message[m+7]+65536*off;
+            for i in 0..16 { input[i] = poseidon_input[h+i]; output[i] = poseidon_output[h+i]; }
+            when is_real[r] {
+                assert_eq(message[m], message_lo[r]+65536*message_hi[r]);
+                lookup U16Range(message_lo[r]); lookup U16Range(message[m+7]);
+                lookup U8Range(message_hi[r]); lookup KindRange(kind[r]);
+                for i in 0..16 { assert_eq(input[i], trial[i]); }
+                for i in 0..7 { assert_eq(point_x[q+i], output[i]); }
+            }
+            send Poseidon2(input, output; mult);
+            receive Poseidon2(expected_input, expected_output; mult);
+
+            let point = reduction;
+            let py = reduction;
+            for i in 0..7 { point[i] = point_x[q+i]; py[i] = point_y[q+i]; }
+            let xx = reduction;
+            for i in 0..7 { xx[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = xx[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    xx[i] = xx[i-1] + carry_out*reduction[i] + point[i]*point[d];
+                }
+                xx[0] = carry_out*reduction[0] + point[0]*point[d];
+            }
+            let xxx = reduction;
+            for i in 0..7 { xxx[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = xxx[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    xxx[i] = xxx[i-1] + carry_out*reduction[i] + xx[i]*point[d];
+                }
+                xxx[0] = carry_out*reduction[0] + xx[0]*point[d];
+            }
+            let yy = reduction;
+            for i in 0..7 { yy[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = yy[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    yy[i] = yy[i-1] + carry_out*reduction[i] + py[i]*py[d];
+                }
+                yy[0] = carry_out*reduction[0] + py[0]*py[d];
+            }
+            for i in 0..7 {
+                let rhs = xxx[i]+2*point[i];
+                if i == 5 { rhs = rhs+611; }
+                assert_eq(yy[i], rhs);
+            }
+            let y6: field = 0;
+            let top: field = 0;
+            w = 1;
+            for i in 0..30 {
+                assert_bool(y6_bit[30*r+i]);
+                y6 = y6 + w*y6_bit[30*r+i];
+                w = 2*w;
+                if i >= 23 { top = top + y6_bit[30*r+i]; }
+            }
+            when is_real[r] { assert_eq(y6_range_inv[r]*(top-7), 1); }
+            when is_receive[r] { assert_eq(py[6], 1+y6); }
+            when is_send[r] { assert_eq(py[6], HALF_PLUS_ONE+y6); }
+
+            let dx = reduction;
+            let dy = reduction;
+            let x_sum = reduction;
+            let y_sum = reduction;
+            let x_in_minus_out = reduction;
+            for i in 0..7 {
+                dx[i] = point[i]-initial_x[q+i]; dy[i] = py[i]-initial_y[q+i];
+                x_sum[i] = initial_x[q+i]+point[i]+cumulative_x[q+i];
+                y_sum[i] = initial_y[q+i]+cumulative_y[q+i];
+                x_in_minus_out[i] = initial_x[q+i]-cumulative_x[q+i];
+            }
+            let dx_sq = reduction;
+            for i in 0..7 { dx_sq[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = dx_sq[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    dx_sq[i] = dx_sq[i-1] + carry_out*reduction[i] + dx[i]*dx[d];
+                }
+                dx_sq[0] = carry_out*reduction[0] + dx[0]*dx[d];
+            }
+            let dy_sq = reduction;
+            for i in 0..7 { dy_sq[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = dy_sq[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    dy_sq[i] = dy_sq[i-1] + carry_out*reduction[i] + dy[i]*dy[d];
+                }
+                dy_sq[0] = carry_out*reduction[0] + dy[0]*dy[d];
+            }
+            let x_term = reduction;
+            for i in 0..7 { x_term[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = x_term[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    x_term[i] = x_term[i-1] + carry_out*reduction[i] + dx_sq[i]*x_sum[d];
+                }
+                x_term[0] = carry_out*reduction[0] + dx_sq[0]*x_sum[d];
+            }
+            let left_y = reduction;
+            for i in 0..7 { left_y[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = left_y[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    left_y[i] = left_y[i-1] + carry_out*reduction[i] + dx[i]*y_sum[d];
+                }
+                left_y[0] = carry_out*reduction[0] + dx[0]*y_sum[d];
+            }
+            let right_y = reduction;
+            for i in 0..7 { right_y[i] = 0; }
+            for j in 0..7 {
+                let d = 6-j;
+                let carry_out = right_y[6];
+                for k in 0..6 {
+                    let i = 6-k;
+                    right_y[i] = right_y[i-1] + carry_out*reduction[i] + dy[i]*x_in_minus_out[d];
+                }
+                right_y[0] = carry_out*reduction[0] + dy[0]*x_in_minus_out[d];
+            }
+            for i in 0..7 {
+                assert_eq(observed_x[q+i], mult*cumulative_x[q+i]);
+                assert_eq(observed_y[q+i], mult*cumulative_y[q+i]);
+                assert_eq(checker[q+i], x_term[i]-dy_sq[i]);
+                when is_real[r] {
+                    assert_zero(checker[q+i]);
+                    assert_eq(left_y[i], right_y[i]);
+                }
+                when !is_real[r] {
+                    assert_eq(initial_x[q+i], cumulative_x[q+i]);
+                    assert_eq(initial_y[q+i], cumulative_y[q+i]);
+                }
+            }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

@@ -1,0 +1,93 @@
+// tools/pico/vm/src/chips/chips/syscall/{columns,constraints,traces}.rs
+// RISC-V and precompile modes; regional and global counterpart tuples are supplied at the event boundary.
+field KoalaBear;
+
+public table U8Pair(lo: field, hi: field) { predicate: int(lo) < 256 && int(hi) < 256; }
+public table U16Range(x: field) { predicate: range_u16(x); }
+bus Syscall(chunk: field, clk: field, id: field, arg1: [field; 3], arg2: [field; 3]);
+bus Global(m0: field, m1: field, m2: field, m3: field, m4: field, m5: field, m6: field, m7: field, is_send: field, is_receive: field, kind: field);
+
+table SyscallChip {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_precompile: bool;
+    pub syscall_kind: field;
+    pub in_chunk: field;
+    pub in_clk: field;
+    pub in_syscall_id: field;
+    pub in_arg1: [u16; 3];
+    pub in_arg2: [u16; 3];
+
+    aux out_syscall_header: [field; 3];
+    aux out_syscall_arg1: [field; 3];
+    aux out_syscall_arg2: [field; 3];
+    aux out_global: [field; 11];
+    wit chunk: field;
+    wit clk: field;
+    wit syscall_id: field;
+    wit arg1: [field; 3];
+    wit arg2: [field; 3];
+
+    gen {
+        if is_real {
+            assume(int(in_syscall_id) < 256);
+            chunk = in_chunk;
+            clk = in_clk;
+            syscall_id = in_syscall_id;
+            arg1 = in_arg1;
+            arg2 = in_arg2;
+        } else {
+            chunk = 0;
+            clk = 0;
+            syscall_id = 0;
+            for i in 0..3 { arg1[i] = 0; arg2[i] = 0; }
+        }
+
+        out_syscall_header[0] = chunk;
+        out_syscall_header[1] = clk;
+        out_syscall_header[2] = syscall_id;
+        out_syscall_arg1 = arg1;
+        out_syscall_arg2 = arg2;
+        let p = mod_p(int(is_precompile));
+        out_global[0] = clk;
+        out_global[1] = syscall_id + 256*arg1[0];
+        out_global[2] = arg1[1];
+        out_global[3] = arg1[2];
+        for i in 0..3 { out_global[4 + i] = arg2[i]; }
+        out_global[7] = chunk;
+        out_global[8] = 1-p;
+        out_global[9] = p;
+        out_global[10] = syscall_kind;
+    }
+
+    constraints {
+        assert_bool(is_real);
+        let m = mod_p(int(is_real));
+        let p = mod_p(int(is_precompile));
+        assert_eq(m*m*m, m*m*m);
+        when is_real {
+            lookup U8Pair(syscall_id, 0);
+            lookup U16Range(arg1[0]);
+        }
+        receive Syscall(chunk, clk, syscall_id, arg1, arg2; m*(1-p));
+        send Syscall(chunk, clk, syscall_id, arg1, arg2; m*p);
+        send Global(clk, syscall_id + 256*arg1[0], arg1[1], arg1[2], arg2[0], arg2[1], arg2[2], chunk,
+                    1-p, p, syscall_kind; m);
+
+        // RISC-V consumes a regional call and emits a Global tuple.
+        send Syscall(in_chunk, in_clk, in_syscall_id, in_arg1, in_arg2; m*(1-p));
+        receive Global(out_global[0], out_global[1], out_global[2], out_global[3], out_global[4],
+                       out_global[5], out_global[6], out_global[7], out_global[8], out_global[9],
+                       out_global[10]; m*(1-p));
+
+        // A precompile consumes the packed Global tuple (is_receive = 1)
+        // and forwards the unpacked call on the regional bus.
+        receive Global(in_clk, in_syscall_id + 256*in_arg1[0], in_arg1[1], in_arg1[2],
+                       in_arg2[0], in_arg2[1], in_arg2[2], in_chunk, 0, 1, syscall_kind; m*p);
+        receive Syscall(out_syscall_header[0], out_syscall_header[1], out_syscall_header[2],
+                        out_syscall_arg1, out_syscall_arg2; m*p);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

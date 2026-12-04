@@ -1,0 +1,84 @@
+// SP1 v4 (Audit-05): unconstrained `is_memory` flag lets memory opcodes bypass MemInstrBus routing.
+// Expected: INCONSISTENT (under)
+
+field BabyBear;
+
+bus MemInstrBus(clk: field, opcode: field, addr: field, val: field);
+
+// Generator-only handoff of instruction fields to MemInstrChip.
+map instr: (ts: int, key: int) -> field { init: zero; }
+
+table CpuChip {
+    rows: 1;
+    pub clk: field;
+    pub opcode: field;
+    pub addr: field;
+    pub val: field;
+    wit is_memory: field;
+
+    gen {
+        if opcode == 1 {
+            is_memory = 1;
+        } else {
+            is_memory = 0;
+        }
+        instr[0] = (0, clk);
+        instr[1] = (0, opcode);
+        instr[2] = (0, addr);
+        instr[3] = (0, val);
+        instr[4] = (0, is_memory);
+    }
+
+    constraints {
+        assert_bool(is_memory);
+        // Missing: binding is_memory to opcode == 1.
+        send MemInstrBus(clk, opcode, addr, val; is_memory);
+    }
+}
+
+table MemInstrChip {
+    rows: 1;
+    aux clk: field;
+    aux opcode: field;
+    aux addr: field;
+    aux val: field;
+    wit is_real: bool;
+
+    gen {
+        let (t0, c) = instr[0];
+        let (t1, op) = instr[1];
+        let (t2, a) = instr[2];
+        let (t3, v) = instr[3];
+        let (t4, m) = instr[4];
+        if m == 1 {
+            is_real = 1;
+            clk = c;
+            opcode = op;
+            addr = a;
+            val = v;
+        } else {
+            is_real = 0;
+            clk = 0;
+            opcode = 0;
+            addr = 0;
+            val = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        when is_real == 0 {
+            assert_zero(clk);
+            assert_zero(opcode);
+            assert_zero(addr);
+            assert_zero(val);
+        }
+        receive MemInstrBus(clk, opcode, addr, val; is_real);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

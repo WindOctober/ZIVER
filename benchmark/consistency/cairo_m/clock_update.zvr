@@ -1,0 +1,55 @@
+// Cairo-M components/clock_update.rs: write_trace and evaluate.
+
+field M31;
+
+// RC20_LIMIT in the Rust component.
+const CLOCK_MAX_DIFF: field = 1048575;
+
+bus MemoryBus(address: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table ClockUpdate {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: field;
+    pub mem_addr: field;
+    pub mem_prev_clk: field;
+    pub mem_val: [field; 4];
+
+    aux out_memory: [field; 6];
+    wit addr: field;
+    wit prev_clk: field;
+    wit val: [field; 4];
+
+    gen {
+        if enabler == 0 {
+            assume(mem_addr == 0 && mem_prev_clk == 0);
+            for i in 0..4 { assume(mem_val[i] == 0); }
+        } else {
+            assume(enabler == 1);
+        }
+
+        addr = mem_addr;
+        prev_clk = mem_prev_clk;
+        for i in 0..4 { val[i] = mem_val[i]; }
+        out_memory[0] = addr;
+        out_memory[1] = prev_clk + CLOCK_MAX_DIFF;
+        for i in 0..4 { out_memory[2 + i] = val[i]; }
+    }
+
+    constraints {
+        assert_zero(enabler * (1 - enabler));
+        receive MemoryBus(addr, prev_clk, val[0], val[1], val[2], val[3]; enabler);
+        send MemoryBus(addr, prev_clk + CLOCK_MAX_DIFF, val[0], val[1], val[2], val[3]; enabler);
+
+        // Supply the prior memory tuple and absorb the clock refresh.
+        send MemoryBus(mem_addr, mem_prev_clk, mem_val[0], mem_val[1], mem_val[2], mem_val[3]; enabler);
+        receive MemoryBus(out_memory[0], out_memory[1], out_memory[2], out_memory[3],
+                          out_memory[4], out_memory[5]; enabler);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

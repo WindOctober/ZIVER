@@ -1,0 +1,55 @@
+// Ziren V2 (ProjectZKM/Ziren @ 62acdd5 / a87a909f): E9-01
+// ED_DECOMPRESS: when x == 0 (i.e. y^2 == 1) and sign == 1, executor writes
+// x = modulus - 0 = P_ED (non-canonical), whereas AIR FieldOp Sub + FieldLt
+// uniquely requires out_x == 0.
+// Sources:
+//   G: crates/curves/src/edwards/ed25519.rs:113-136
+//   C: crates/core/machine/src/syscall/precompiles/edwards/ed_decompress.rs:95-178
+// Expected verdict: INCONSISTENT (under+over)
+
+field KoalaBear;
+
+const P_ED: int = 57896044618658097711785492504343953926634992332820282019728792003956564819949;
+
+table EdDecompressSign {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub sign: bool;
+    pub x_even: int;
+    wit out_x: int;
+
+    gen {
+        assume(x_even >= 0 && x_even < P_ED && x_even % 2 == 0);
+        if is_real == 1 {
+            if sign == 1 {
+                // ed25519.rs:131-133: `x = modulus - &x;` (for x=0 gives P_ED!)
+                out_x = P_ED - x_even;
+            } else {
+                out_x = x_even;
+            }
+        } else {
+            out_x = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(sign);
+        when is_real == 1 {
+            assert_range(out_x, 0..=P_ED - 1);
+            if sign == 1 {
+                // ed_decompress.rs:149-156,174: neg_x = (0 - x) mod P_ED, neg_x < P_ED
+                assert_eq(out_x, (P_ED - x_even) % P_ED);
+            } else {
+                assert_eq(out_x, x_even);
+            }
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

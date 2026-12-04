@@ -1,0 +1,34 @@
+// range/mod.rs — symbolic slot of the 2048-row preprocessed Range table.
+field KoalaBear;
+
+bus ByteRange(a: field, bits: field, zero: field);
+
+table RangeTable {
+    rows: 1;
+    pub row_index: u16;
+    pub a: field;
+    pub bits: field;
+    pub lookup_count: field;
+    wit multiplicity: field;
+
+    gen {
+        let idx: int = int(row_index);
+        let width: int = int(bits);
+        let value: int = int(a);
+        assume(idx < 2048);
+        assume(idx != 0 || (value == 0 && width == 0));
+        let base: int = 1;
+        for k in 0..11 {
+            assume(idx < base || idx >= 2*base || (width == k && value == idx - base));
+            base = 2*base;
+        }
+        if row_index == 0 { assume(lookup_count == 0); }
+        multiplicity = lookup_count;
+    }
+
+    constraints {
+        receive ByteRange(a, bits, 0; multiplicity);
+        send ByteRange(a, bits, 0; lookup_count);
+    }
+}
+verify { mode: both; solver: z3_nia; scope: trace; }

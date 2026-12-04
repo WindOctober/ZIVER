@@ -1,0 +1,116 @@
+// memory/local.rs — one of the four independent MemoryLocal entries and its ports.
+field KoalaBear;
+
+public table U8Pair(a: field, b: field) { predicate: range_u8(a) && range_u8(b); }
+public table U16(a: field) { predicate: range_u16(a); }
+public table Range10(a: field) { predicate: int(a) < 1024; }
+bus Memory(shard: field, clk: field, addr: field, b0: field, b1: field, b2: field, b3: field);
+bus GlobalMemory(shard: field, clk: field, addr: field, b0: field, b1: field, b2: field, b3: field,
+                 send_flag: field, receive_flag: field);
+
+table MemoryLocal {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub addr: field;
+    pub initial_shard: u16;
+    pub final_shard: u16;
+    pub initial_clk: field;
+    pub final_clk: field;
+    pub initial_value: [field; 4];
+    pub final_value: [field; 4];
+    wit initial_shard_low: field;
+    wit final_shard_low: field;
+    wit initial_clk_low: field;
+    wit initial_clk_high: field;
+    wit final_clk_low: field;
+    wit final_clk_high: field;
+    // Independent receivers at the cut, with no AIR binding to the local row.
+    aux memory_sink: [field; 7];
+    aux global_initial_sink: [field; 7];
+    aux global_final_sink: [field; 7];
+
+    gen {
+        if is_real == 0 {
+            assume(addr == 0 && initial_shard == 0 && final_shard == 0);
+            assume(initial_clk == 0 && final_clk == 0);
+            for j in 0..4 { assume(initial_value[j] == 0 && final_value[j] == 0); }
+        } else {
+            assume(int(initial_clk) < 67108864 && int(final_clk) < 67108864);
+            for j in 0..4 {
+                assume(int(initial_value[j]) < 256 && int(final_value[j]) < 256);
+            }
+        }
+        initial_shard_low = initial_shard;
+        final_shard_low = final_shard;
+        initial_clk_low = mod_p(int(initial_clk) % 65536);
+        initial_clk_high = mod_p(int(initial_clk) / 65536);
+        final_clk_low = mod_p(int(final_clk) % 65536);
+        final_clk_high = mod_p(int(final_clk) / 65536);
+
+        memory_sink[0] = final_shard;
+        memory_sink[1] = final_clk;
+        memory_sink[2] = addr;
+        global_initial_sink[0] = initial_shard;
+        global_initial_sink[1] = initial_clk;
+        global_initial_sink[2] = addr;
+        global_final_sink[0] = final_shard;
+        global_final_sink[1] = final_clk;
+        global_final_sink[2] = addr;
+        for j in 0..4 {
+            memory_sink[3+j] = final_value[j];
+            global_initial_sink[3+j] = initial_value[j];
+            global_final_sink[3+j] = final_value[j];
+        }
+    }
+
+    constraints {
+        let real: field = mod_p(int(is_real));
+        assert_bool(real);
+        when real {
+            assert_eq(initial_shard, initial_shard_low);
+            assert_eq(final_shard, final_shard_low);
+            lookup U16(initial_shard_low);
+            lookup U16(final_shard_low);
+            assert_eq(initial_clk, initial_clk_low + 65536*initial_clk_high);
+            assert_eq(final_clk, final_clk_low + 65536*final_clk_high);
+            lookup U16(initial_clk_low);
+            lookup U16(final_clk_low);
+            lookup Range10(initial_clk_high);
+            lookup Range10(final_clk_high);
+            for j in 0..2 {
+                lookup U8Pair(initial_value[2*j], initial_value[2*j+1]);
+                lookup U8Pair(final_value[2*j], final_value[2*j+1]);
+            }
+        }
+        let a: field = addr;
+        let si: field = initial_shard;
+        let sf: field = final_shard;
+        let ti: field = initial_clk;
+        let tf: field = final_clk;
+        let i0: field = initial_value[0];
+        let i1: field = initial_value[1];
+        let i2: field = initial_value[2];
+        let i3: field = initial_value[3];
+        let f0: field = final_value[0];
+        let f1: field = final_value[1];
+        let f2: field = final_value[2];
+        let f3: field = final_value[3];
+        receive Memory(si, ti, a, i0, i1, i2, i3; real);
+        send Memory(sf, tf, a, f0, f1, f2, f3; real);
+        send GlobalMemory(si, ti, a, i0, i1, i2, i3, 0, real; real);
+        send GlobalMemory(sf, tf, a, f0, f1, f2, f3, real, 0; real);
+        // Incoming memory is supplied by the public record; outgoing messages
+        // are consumed by auxiliary receivers, not checked against that record.
+        send Memory(si, ti, a, i0, i1, i2, i3; real);
+        receive Memory(memory_sink[0], memory_sink[1], memory_sink[2],
+                       memory_sink[3], memory_sink[4], memory_sink[5], memory_sink[6]; real);
+        receive GlobalMemory(global_initial_sink[0], global_initial_sink[1], global_initial_sink[2],
+                             global_initial_sink[3], global_initial_sink[4], global_initial_sink[5],
+                             global_initial_sink[6], 0, real; real);
+        receive GlobalMemory(global_final_sink[0], global_final_sink[1], global_final_sink[2],
+                             global_final_sink[3], global_final_sink[4], global_final_sink[5],
+                             global_final_sink[6], real, 0; real);
+    }
+}
+verify { mode: both; solver: z3_nia; scope: row; }

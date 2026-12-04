@@ -1,0 +1,63 @@
+// zkWasm (DelphinusLab/zkWasm @ 1fb46ec7): Continuation JTable frame drop
+// Post-image enforces only a one-way lookup into unreturned JTable entries without
+// reverse completeness or count equality, allowing active unreturned frames to be dropped.
+// Sources:
+//   G: continuation slicer copies every unreturned JTable frame to post-image
+//   C: crates/zkwasm continuation post-image lookup constraint
+// Expected verdict: INCONSISTENT (under)
+
+field BN254;
+
+// Generator-only handoff of JTable entry to PostImage.
+map jrows: (ts: int, key: int) -> field { init: zero; }
+
+table JTable {
+    rows: 1;
+    pub active: bool;
+    pub frame_id: field;
+
+    gen {
+        jrows[0] = (0, mod_p(int(active)));
+        jrows[1] = (0, frame_id);
+    }
+
+    constraints {
+        assert_bool(active);
+    }
+}
+
+table PostImage {
+    rows: 1;
+    wit post_en: bool;
+    wit post_fid: field;
+
+    gen {
+        let (t0, act) = jrows[0];
+        let (t1, fid) = jrows[1];
+        if act == 1 {
+            post_en = 1;
+            post_fid = fid;
+        } else {
+            post_en = 0;
+            post_fid = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(post_en);
+        when post_en == 1 {
+            // One-way lookup only: guarantees every enabled post entry is in JTable,
+            // but never enforces that every active JTable entry is inherited.
+            lookup JTable(1, post_fid);
+        }
+        when post_en == 0 {
+            assert_zero(post_fid);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

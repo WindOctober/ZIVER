@@ -1,0 +1,38 @@
+// zkWasm host-circuits (DelphinusLab/zkWasm-host-circuits @ 45b83d92): Poseidon reset
+// Runtime treats any nonzero `poseidon_new` (`reset != 0`) as reset (output = default_d),
+// whereas circuit constrains only `out_r = state_s + reset * (default_d - state_s)`
+// without `reset * (reset - 1) == 0`.
+// For reset == 2 (and default_d != state_s):
+//   - over: honest out_r = default_d is rejected by constraints
+//   - under: forged out_r = 2*default_d - state_s is accepted by constraints
+// Expected verdict: INCONSISTENT (under+over)
+
+field BN254;
+
+table PoseidonReset {
+    rows: 1;
+    pub reset: u8;
+    pub state_s: field;
+    pub default_d: field;
+    wit out_r: field;
+
+    gen {
+        assume(reset <= 2);
+        if reset != 0 {
+            out_r = default_d;
+        } else {
+            out_r = state_s;
+        }
+    }
+
+    constraints {
+        // Missing: assert_bool(reset);
+        assert_eq(out_r, state_s + mod_p(int(reset)) * (default_d - state_s));
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

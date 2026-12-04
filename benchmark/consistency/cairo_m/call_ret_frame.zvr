@@ -1,0 +1,223 @@
+// Cairo-M components/opcodes/{call_abs_imm,ret}.rs and components/clock_update.rs.
+// Expected: fully symbolic CALL -> ClockUpdate -> RET frame consistency over Registers and MemoryBus.
+
+field M31;
+
+const CALL_OPCODE: field = 10;
+const RET_OPCODE: field = 11;
+const RC20_LIMIT: field = 1048575;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clk: field);
+bus MemoryBus(addr: field, clk: field, v0: field, v1: field, v2: field, v3: field);
+
+// Generator-only parameter handoff from PublicBoundary to opcode tables;
+// `constraints` connect all tables strictly through Registers and MemoryBus.
+map sim: (ts: int, key: int) -> field { init: zero; }
+map frame: (clk: field, addr: field) -> field { init: zero; }
+
+table PublicBoundary {
+    rows: 1;
+    pub entry_pc: field;
+    pub target_pc: field;
+    pub caller_fp: field;
+    pub frame_off: field;
+    pub call_clk: field;
+    pub slot0_init_clk: field;
+    pub slot0_init_val: field;
+    pub slot1_init_clk: field;
+    pub slot1_init_val: field;
+    pub call_inst_clk: field;
+    pub ret_inst_clk: field;
+
+    wit final_pc: field;
+    wit final_fp: field;
+
+    gen {
+        assume(int(call_clk) >= 2097152 && int(call_clk) < 2000000000);
+        // slot0 exceeds a single RC20 window (> 1048576) and therefore requires ClockUpdate.
+        assume(int(call_clk) - int(slot0_init_clk) > 1048576);
+        assume(int(call_clk) - (int(slot0_init_clk) + 1048575) <= 1048576);
+        assume(int(call_clk) - int(slot1_init_clk) >= 1 && int(call_clk) - int(slot1_init_clk) <= 1048576);
+        assume(int(call_clk) - int(call_inst_clk) >= 1 && int(call_clk) - int(call_inst_clk) <= 1048576);
+        assume(int(call_clk) + 1 - int(ret_inst_clk) >= 1 && int(call_clk) + 1 - int(ret_inst_clk) <= 1048576);
+
+        let slot0: field = caller_fp + frame_off;
+        let slot1: field = slot0 + 1;
+        assume(entry_pc != target_pc && entry_pc != slot0 && entry_pc != slot1);
+        assume(target_pc != slot0 && target_pc != slot1);
+
+        sim[0] = (0, entry_pc);
+        sim[1] = (0, target_pc);
+        sim[2] = (0, caller_fp);
+        sim[3] = (0, frame_off);
+        sim[4] = (0, call_clk);
+        sim[5] = (0, slot0_init_clk);
+        sim[6] = (0, slot0_init_val);
+        sim[7] = (0, slot1_init_clk);
+        sim[8] = (0, slot1_init_val);
+        sim[9] = (0, call_inst_clk);
+        sim[10] = (0, ret_inst_clk);
+
+        final_pc = entry_pc + 1;
+        final_fp = caller_fp;
+    }
+
+    constraints {
+        let slot0: field = caller_fp + frame_off;
+        let slot1: field = slot0 + 1;
+
+        send Registers(entry_pc, caller_fp, call_clk; 1);
+        receive Registers(final_pc, final_fp, call_clk + 2; 1);
+
+        send MemoryBus(entry_pc, call_inst_clk, CALL_OPCODE, frame_off, target_pc, 0; 1);
+        receive MemoryBus(entry_pc, call_clk, CALL_OPCODE, frame_off, target_pc, 0; 1);
+
+        send MemoryBus(target_pc, ret_inst_clk, RET_OPCODE, 0, 0, 0; 1);
+        receive MemoryBus(target_pc, call_clk + 1, RET_OPCODE, 0, 0, 0; 1);
+
+        send MemoryBus(slot0, slot0_init_clk, slot0_init_val, 0, 0, 0; 1);
+        receive MemoryBus(slot0, call_clk + 1, caller_fp, 0, 0, 0; 1);
+
+        send MemoryBus(slot1, slot1_init_clk, slot1_init_val, 0, 0, 0; 1);
+        receive MemoryBus(slot1, call_clk + 1, entry_pc + 1, 0, 0, 0; 1);
+    }
+}
+
+table ClockUpdate {
+    rows: 1;
+    wit address: field;
+    wit prev_clk: field;
+    wit value: [field; 4];
+
+    gen {
+        let (t2, caller_fp) = sim[2];
+        let (t3, frame_off) = sim[3];
+        let (t5, slot0_clk) = sim[5];
+        let (t6, slot0_val) = sim[6];
+
+        address = caller_fp + frame_off;
+        prev_clk = slot0_clk;
+        value[0] = slot0_val;
+        value[1] = 0;
+        value[2] = 0;
+        value[3] = 0;
+        frame[address] = (prev_clk + RC20_LIMIT, value[0]);
+    }
+
+    constraints {
+        receive MemoryBus(address, prev_clk, value[0], value[1], value[2], value[3]; 1);
+        send MemoryBus(address, prev_clk + RC20_LIMIT, value[0], value[1], value[2], value[3]; 1);
+    }
+}
+
+table CallAbsImm {
+    rows: 1;
+    wit pc: field;
+    wit fp: field;
+    wit clk: field;
+    wit off0: field;
+    wit off1: field;
+    wit inst_prev: field;
+    wit frame_prev: [field; 2];
+    wit frame_old: [field; 2];
+
+    gen {
+        let (t0, entry_pc) = sim[0];
+        let (t1, target_pc) = sim[1];
+        let (t2, caller_fp) = sim[2];
+        let (t3, frame_off) = sim[3];
+        let (t4, call_clk) = sim[4];
+        let (t7, slot1_clk) = sim[7];
+        let (t8, slot1_val) = sim[8];
+        let (t9, call_inst_clk) = sim[9];
+
+        pc = entry_pc;
+        fp = caller_fp;
+        clk = call_clk;
+        off0 = frame_off;
+        off1 = target_pc;
+        inst_prev = call_inst_clk;
+
+        let (ts0, val0) = frame[fp + off0];
+        frame_prev[0] = ts0;
+        frame_old[0] = val0;
+        frame_prev[1] = slot1_clk;
+        frame_old[1] = slot1_val;
+
+        frame[fp + off0] = (clk, fp);
+        frame[fp + off0 + 1] = (clk, pc + 1);
+    }
+
+    constraints {
+        receive Registers(pc, fp, clk; 1);
+        send Registers(off1, fp + off0 + 2, clk + 1; 1);
+
+        receive MemoryBus(pc, inst_prev, CALL_OPCODE, off0, off1, 0; 1);
+        send MemoryBus(pc, clk, CALL_OPCODE, off0, off1, 0; 1);
+
+        receive MemoryBus(fp + off0, frame_prev[0], frame_old[0], 0, 0, 0; 1);
+        send MemoryBus(fp + off0, clk, fp, 0, 0, 0; 1);
+
+        receive MemoryBus(fp + off0 + 1, frame_prev[1], frame_old[1], 0, 0, 0; 1);
+        send MemoryBus(fp + off0 + 1, clk, pc + 1, 0, 0, 0; 1);
+
+        lookup RangeCheck20(clk - inst_prev - 1);
+        lookup RangeCheck20(clk - frame_prev[0] - 1);
+        lookup RangeCheck20(clk - frame_prev[1] - 1);
+    }
+}
+
+table Ret {
+    rows: 1;
+    wit pc: field;
+    wit fp: field;
+    wit clk: field;
+    wit inst_prev: field;
+    wit saved_prev: [field; 2];
+    wit saved_val: [field; 2];
+
+    gen {
+        let (t1, target_pc) = sim[1];
+        let (t2, caller_fp) = sim[2];
+        let (t3, frame_off) = sim[3];
+        let (t4, call_clk) = sim[4];
+        let (t10, ret_inst_clk) = sim[10];
+
+        pc = target_pc;
+        fp = caller_fp + frame_off + 2;
+        clk = call_clk + 1;
+        inst_prev = ret_inst_clk;
+
+        let (ts0, val0) = frame[fp - 2];
+        let (ts1, val1) = frame[fp - 1];
+        saved_prev[0] = ts0;
+        saved_val[0] = val0;
+        saved_prev[1] = ts1;
+        saved_val[1] = val1;
+    }
+
+    constraints {
+        receive Registers(pc, fp, clk; 1);
+        send Registers(saved_val[1], saved_val[0], clk + 1; 1);
+
+        receive MemoryBus(pc, inst_prev, RET_OPCODE, 0, 0, 0; 1);
+        send MemoryBus(pc, clk, RET_OPCODE, 0, 0, 0; 1);
+
+        receive MemoryBus(fp - 2, saved_prev[0], saved_val[0], 0, 0, 0; 1);
+        send MemoryBus(fp - 2, clk, saved_val[0], 0, 0, 0; 1);
+
+        receive MemoryBus(fp - 1, saved_prev[1], saved_val[1], 0, 0, 0; 1);
+        send MemoryBus(fp - 1, clk, saved_val[1], 0, 0, 0; 1);
+
+        lookup RangeCheck20(clk - inst_prev - 1);
+        lookup RangeCheck20(clk - saved_prev[0] - 1);
+        lookup RangeCheck20(clk - saved_prev[1] - 1);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

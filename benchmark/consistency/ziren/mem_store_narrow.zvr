@@ -1,0 +1,189 @@
+// memory/instructions/{store_narrow,common}.rs; operations/{add,is_zero,koala_bear_word}.rs.
+// Local AIR, including trusted-access timestamps. Program, CPU state, register
+// history, and memory multiset buses are external. Words are little endian.
+field KoalaBear;
+
+const NUM_REGISTERS: int = 36;
+const MAX_MEMORY: int = 0x7F000000;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table U10(x: field) { predicate: int(x) < 1024; }
+public table LTU(x: field, y: field) { predicate: range_u8(x) && range_u8(y) && int(x) < int(y); }
+public table And3(out: field, x: field) { predicate: range_u8(x) && int(out) == int(x) % 4; }
+
+table MemStoreNarrow {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_sb: bool;
+    pub is_sh: bool;
+    pub pc: field;
+    pub next_pc: field;
+    pub shard: u16;
+    pub clk: field;
+    pub prev_shard: u16;
+    pub prev_clk: field;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub op_a_0: bool;
+    pub src_val: [u8; 4];
+    pub prev_mem: [u8; 4];
+    // The frame still commits op_a, unchanged, on a narrow store.
+    wit a: [field; 4];
+    wit mem_val: [field; 4];
+    wit addr: [field; 4];
+    wit addr_low_two: field;
+    wit addr_max: field;
+    wit high_bytes_zero: field;
+    aux high_bytes_inv: field;
+    aux compare_clk: field;
+    aux diff_16bit_limb: field;
+    aux diff_high_limb: field;
+    wit offset_flag: [field; 3];
+
+    gen {
+        assume(int(is_sb) + int(is_sh) == int(is_real));
+        if is_real == 0 {
+            // Zeroed trace padding does not consume the public event inputs.
+            for i in 0..4 { addr[i] = 0; a[i] = 0; mem_val[i] = 0; }
+            addr_low_two = 0;
+            addr_max = 0;
+            high_bytes_zero = 0;
+            high_bytes_inv = 0;
+            compare_clk = 0;
+            diff_16bit_limb = 0;
+            diff_high_limb = 0;
+            for j in 0..3 { offset_flag[j] = 0; }
+        } else {
+            let carry: int = 0;
+            for i in 0..4 {
+                let sum: int = int(b[i]) + int(c[i]) + carry;
+                addr[i] = mod_p(sum % 256);
+                carry = sum / 256;
+            }
+            let off: int = int(addr[0]) % 4;
+            addr_low_two = mod_p(off);
+            let aligned: int = int(addr[0]) + 256*int(addr[1])
+                + 65536*int(addr[2]) + 16777216*int(addr[3]) - off;
+            // Executor bounds cover the entire accessed word. The AIR's
+            // low-address LTU check is deliberately not a generator guard.
+            if aligned + 3 > MAX_MEMORY || (is_sh == 1 && off % 2 == 1) { reject(); }
+
+            if addr[3] == 127 { addr_max = 1; } else { addr_max = 0; }
+            let high_sum: field = addr[1] + addr[2] + addr[3];
+            if high_sum == 0 { high_bytes_zero = 1; high_bytes_inv = 0; }
+            else { high_bytes_zero = 0; high_bytes_inv = inv(high_sum); }
+
+            // Trusted memory record; MemoryAccessPosition::Memory = 0.
+            assume(int(clk) < 67108864 && int(prev_clk) < 67108864);
+            let diff: int = int(shard) - int(prev_shard) - 1;
+            compare_clk = 0;
+            if shard == prev_shard {
+                compare_clk = 1;
+                diff = int(clk) - int(prev_clk) - 1;
+            }
+            if diff < 0 { reject(); }
+            diff_16bit_limb = mod_p(diff % 65536);
+            diff_high_limb = mod_p(diff / 65536 % 1024);
+
+            for j in 0..3 {
+                if off == j + 1 { offset_flag[j] = 1; } else { offset_flag[j] = 0; }
+            }
+            // The store source is the prior register-file value; $zero reads as zero.
+            if op_a_0 == 1 {
+                for i in 0..4 { assume(src_val[i] == 0); }
+            }
+            for i in 0..4 {
+                a[i] = mod_p(int(src_val[i]));
+                mem_val[i] = mod_p(int(prev_mem[i]));
+                if is_sb == 1 && i == off { mem_val[i] = mod_p(int(src_val[0])); }
+                if is_sh == 1 && i / 2 == off / 2 { mem_val[i] = mod_p(int(src_val[i % 2])); }
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_sb);
+        assert_bool(is_sh);
+        assert_eq(mod_p(int(is_sb)) + mod_p(int(is_sh)), is_real);
+
+        // AddOperation::eval_check_value_only, including the outgoing carry.
+        let base_inv: field = mod_p(0x7E810001);
+        let carry: field = 0;
+        for i in 0..4 {
+            carry = (mod_p(int(b[i])) + mod_p(int(c[i])) - addr[i] + carry)*base_inv;
+            when is_real {
+                assert_bool(carry);
+                lookup U8(addr[i]);
+            }
+        }
+        when is_real { assert_bool(is_real); }
+
+        // KoalaBearWordRangeChecker and the register-address exclusion.
+        assert_bool(addr_max);
+        when 1 - mod_p(int(is_real)) { assert_zero(addr_max); }
+        when addr_max {
+            assert_eq(addr[3], 127);
+            assert_zero(addr[0] + addr[1] + addr[2]);
+        }
+        when mod_p(int(is_real)) - addr_max { lookup LTU(addr[3], 127); }
+        when high_bytes_zero {
+            lookup LTU(mod_p(NUM_REGISTERS - 1), addr[0]);
+            assert_eq(is_real, 1);
+        }
+        let high_sum: field = addr[1] + addr[2] + addr[3];
+        when is_real {
+            assert_eq(1 - high_sum*high_bytes_inv, high_bytes_zero);
+            assert_bool(high_bytes_zero);
+            when high_bytes_zero { assert_zero(high_sum); }
+            lookup And3(addr_low_two, addr[0]);
+        }
+        let aligned_addr: field = addr[0] + 256*addr[1] + 65536*addr[2] + 16777216*addr[3] - addr_low_two;
+
+        // Local checks of eval_memory_access_trusted at aligned_addr.
+        let prev_comp: field = compare_clk*prev_clk + (1 - compare_clk)*mod_p(int(prev_shard));
+        let current_comp: field = compare_clk*clk + (1 - compare_clk)*mod_p(int(shard));
+        when is_real {
+            assert_bool(compare_clk);
+            when compare_clk { assert_eq(shard, prev_shard); }
+            assert_eq(current_comp - prev_comp - 1, diff_16bit_limb + 65536*diff_high_limb);
+            lookup U16(diff_16bit_limb);
+            lookup U10(diff_high_limb);
+        }
+
+        let z: field = 1 - offset_flag[0] - offset_flag[1] - offset_flag[2];
+        for j in 0..3 { assert_bool(offset_flag[j]); }
+        assert_bool(z);
+        when z { assert_zero(addr_low_two); }
+        for j in 0..3 {
+            when offset_flag[j] { assert_eq(addr_low_two, mod_p(j + 1)); }
+        }
+
+        when is_sb {
+            assert_eq(mem_val[0], a[0]*z + (1 - z)*mod_p(int(prev_mem[0])));
+            for i in 1..4 {
+                let f: field = offset_flag[i - 1];
+                assert_eq(mem_val[i], a[0]*f + (1 - f)*mod_p(int(prev_mem[i])));
+            }
+        }
+        when is_sh {
+            assert_zero(offset_flag[0] + offset_flag[2]);
+            for i in 0..2 {
+                assert_eq(mem_val[i], a[i]*z + (1 - z)*mod_p(int(prev_mem[i])));
+                assert_eq(mem_val[i+2], a[i]*offset_flag[1] + (1 - offset_flag[1])*mod_p(int(prev_mem[i+2])));
+            }
+        }
+        when mod_p(int(is_real))*mod_p(int(is_real)) {
+            for i in 0..4 { assert_eq(a[i], mod_p(int(src_val[i]))); }
+        }
+
+        // The I-type frame pins the committed op_a word for register zero.
+        when mod_p(int(is_real))*mod_p(int(op_a_0)) {
+            for i in 0..4 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

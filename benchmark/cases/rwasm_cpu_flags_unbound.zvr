@@ -1,0 +1,51 @@
+// rWasm-zkVM (fluentlabs-xyz/rwasm-zkvm @ 6582b0c3): RWZ-01
+// Program lookup binds only (pc, opcode, aux_val) and never the CPU classification flags
+// (is_unary / is_binary). Re-flagging binary I32Sub as unary skips operand 2 and collapses
+// subtraction into identity `res = arg1`.
+// Sources:
+//   G: crates/rwasm/executor (deterministic opcode classification)
+//   C: crates/rwasm/machine/src/cpu/air/mod.rs:54-59, stack.rs:36-60
+// Expected verdict: INCONSISTENT (under)
+
+field BabyBear;
+
+// Opcode 2 = I32Sub (binary instruction)
+public table ProgramTable(pc: field, opcode: field, aux: field) {
+    rows: [
+        (0, 2, 0),
+    ];
+}
+
+table CpuChip {
+    rows: 1;
+    pub pc: field;
+    pub arg1: field;
+    pub arg2_mem: field;
+    wit opcode: field;
+    wit is_unary: bool;
+    wit is_binary: bool;
+    wit res: field;
+
+    gen {
+        assume(pc == 0);
+        opcode = 2;
+        is_unary = 0;
+        is_binary = 1;
+        res = arg1 - arg2_mem;
+    }
+
+    constraints {
+        lookup ProgramTable(pc, opcode, 0);
+        assert_bool(is_unary);
+        assert_bool(is_binary);
+        assert_eq(int(is_unary) + int(is_binary), 1);
+        // Missing: binding (is_unary, is_binary) to opcode in ProgramTable!
+        assert_eq(res, arg1 - mod_p(int(is_binary)) * arg2_mem);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

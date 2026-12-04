@@ -1,0 +1,262 @@
+// Ziren-V2 syscall/precompiles/sha256/extend/{air,trace,columns}.rs.
+// One worker row, including the local memory-access AIR. The memory multiset
+// and PrecompileChain control/worker-rows protocol are outside this cut.
+field KoalaBear;
+
+public table ShrCarry(shifted: field, carry: field, byte: field, shift: field) {
+    predicate:
+        range_u8(byte)
+        && ((shift == 0 && int(shifted) == int(byte) && int(carry) == 0)
+        || (shift == 1 && int(shifted) == int(byte) / 2 && int(carry) == int(byte) % 2)
+        || (shift == 2 && int(shifted) == int(byte) / 4 && int(carry) == int(byte) % 4)
+        || (shift == 3 && int(shifted) == int(byte) / 8 && int(carry) == int(byte) % 8)
+        || (shift == 4 && int(shifted) == int(byte) / 16 && int(carry) == int(byte) % 16)
+        || (shift == 5 && int(shifted) == int(byte) / 32 && int(carry) == int(byte) % 32)
+        || (shift == 6 && int(shifted) == int(byte) / 64 && int(carry) == int(byte) % 64)
+        || (shift == 7 && int(shifted) == int(byte) / 128 && int(carry) == int(byte) % 128));
+}
+public table XorByte(out: field, x: field, y: field) {
+    predicate: byte_xor(out, x, y);
+}
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table U10(x: field) { predicate: int(x) < 1024; }
+
+table ShaExtendStep {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub shard: u16;
+    pub clk: field;
+    pub w_ptr: field;
+    pub i: field;
+    pub w15: [u8; 4];
+    pub w2: [u8; 4];
+    pub w16: [u8; 4];
+    pub w7: [u8; 4];
+    pub prev_wi: [u8; 4];
+    // Memory access order: w[i-15], w[i-2], w[i-16], w[i-7], w[i].
+    pub prev_shard: [u16; 5];
+    pub prev_clk: [field; 5];
+    aux compare_clk: [field; 5];
+    aux diff_16bit_limb: [field; 5];
+    aux diff_high_limb: [field; 5];
+    // Definitional memory-access endpoint exports, not Rust columns.
+    aux mem_addr: [field; 5];
+
+    // Consecutive 4-column words in gadget order:
+    // ROTR7, ROTR18, SHR3, ROTR17, ROTR19, SHR10.
+    wit shift: [field; 24];
+    wit carry_bits: [field; 24];
+    wit shifted_word: [field; 24];
+    wit s0_intermediate: [field; 4];
+    wit s1_intermediate: [field; 4];
+    wit s0: [field; 4];
+    wit s1: [field; 4];
+    wit add_carry_flag: [field; 16];
+    wit add_carry: [field; 4];
+    wit s2: [field; 4];
+    wit wi: [field; 4];
+
+    gen {
+        if is_real == 0 {
+            // trace.rs pads with all-zero columns and emits no byte events.
+            // There is no syscall event or memory record to consume here.
+            for m in 0..5 {
+                compare_clk[m] = 0;
+                diff_16bit_limb[m] = 0;
+                diff_high_limb[m] = 0;
+                mem_addr[m] = 0;
+            }
+            for k in 0..24 { shift[k] = 0; carry_bits[k] = 0; shifted_word[k] = 0; }
+            for k in 0..16 { add_carry_flag[k] = 0; }
+            for j in 0..4 {
+                s0_intermediate[j] = 0;
+                s1_intermediate[j] = 0;
+                s0[j] = 0;
+                s1[j] = 0;
+                add_carry[j] = 0;
+                s2[j] = 0;
+                wi[j] = 0;
+            }
+        } else {
+            // event_to_rows uses i = 16 + j; the control chip enforces the
+            // corresponding active index range via PrecompileChain, not here.
+            assume(16 <= int(i) && int(i) < 64);
+            let access_clk: int = int(clk) + int(i) - 16;
+            assume(access_clk < 67108864);
+            mem_addr[0] = w_ptr + (i - 15)*4;
+            mem_addr[1] = w_ptr + (i - 2)*4;
+            mem_addr[2] = w_ptr + (i - 16)*4;
+            mem_addr[3] = w_ptr + (i - 7)*4;
+            mem_addr[4] = w_ptr + i*4;
+            for m in 0..5 {
+                assume(int(prev_clk[m]) < 67108864);
+                let diff: int = int(shard) - int(prev_shard[m]) - 1;
+                compare_clk[m] = 0;
+                if shard == prev_shard[m] {
+                    compare_clk[m] = 1;
+                    diff = access_clk - int(prev_clk[m]) - 1;
+                }
+                if diff < 0 { reject(); }
+                diff_16bit_limb[m] = mod_p(diff % 65536);
+                diff_high_limb[m] = mod_p(diff / 65536 % 1024);
+            }
+
+            for g in 0..6 {
+                let rotation: int = 7;
+                if g == 1 { rotation = 18; }
+                if g == 2 { rotation = 3; }
+                if g == 3 { rotation = 17; }
+                if g == 4 { rotation = 19; }
+                if g == 5 { rotation = 10; }
+                let logical: bool = g == 2 || g == 5;
+                let bytes: int = rotation / 8;
+                let bits: int = rotation % 8;
+                let divisor: int = 1;
+                for k in 0..8 { if k < bits { divisor = 2*divisor; } }
+                let carry_multiplier: int = 256 / divisor;
+                let first_shift: field = 0;
+                let last_carry: field = 0;
+                for rev in 0..4 {
+                    let j: int = 3 - rev;
+                    let k: int = 4*g+j;
+                    let x: int = 0;
+                    if !logical || j + bytes < 4 {
+                        if g < 3 { x = int(w15[(j+bytes)%4]); }
+                        else { x = int(w2[(j+bytes)%4]); }
+                    }
+                    shift[k] = mod_p(x / divisor);
+                    carry_bits[k] = mod_p(x % divisor);
+                    if j == 3 { first_shift = shift[k]; }
+                    else { shifted_word[k] = shift[k] + last_carry*carry_multiplier; }
+                    last_carry = carry_bits[k];
+                }
+                if logical { shifted_word[4*g+3] = first_shift; }
+                else { shifted_word[4*g+3] = first_shift + last_carry*carry_multiplier; }
+            }
+            let cin: int = 0;
+            for j in 0..4 {
+                s0_intermediate[j] = mod_p(bit_xor(int(shifted_word[j]), int(shifted_word[4+j])));
+                s0[j] = mod_p(bit_xor(int(s0_intermediate[j]), int(shifted_word[8+j])));
+                s1_intermediate[j] = mod_p(bit_xor(int(shifted_word[12+j]), int(shifted_word[16+j])));
+                s1[j] = mod_p(bit_xor(int(s1_intermediate[j]), int(shifted_word[20+j])));
+                let sum: int = int(w16[j]) + int(s0[j]) + int(w7[j]) + int(s1[j]) + cin;
+                cin = sum / 256;
+                add_carry[j] = mod_p(cin);
+                for k in 0..4 {
+                    if cin == k { add_carry_flag[4*j+k] = 1; }
+                    else { add_carry_flag[4*j+k] = 0; }
+                }
+                s2[j] = mod_p(sum % 256);
+                wi[j] = s2[j];
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        let access_clk: field = clk + (i - 16);
+        when is_real == 1 {
+            assert_eq(mem_addr[0], w_ptr + (i - 15)*4);
+            assert_eq(mem_addr[1], w_ptr + (i - 2)*4);
+            assert_eq(mem_addr[2], w_ptr + (i - 16)*4);
+            assert_eq(mem_addr[3], w_ptr + (i - 7)*4);
+            assert_eq(mem_addr[4], w_ptr + i*4);
+            for m in 0..5 {
+                assert_bool(compare_clk[m]);
+                when compare_clk[m] { assert_eq(shard, prev_shard[m]); }
+                let prev_comp_value: field = compare_clk[m]*prev_clk[m]
+                    + (1 - compare_clk[m])*mod_p(int(prev_shard[m]));
+                let current_comp_value: field = compare_clk[m]*access_clk
+                    + (1 - compare_clk[m])*mod_p(int(shard));
+                assert_eq(current_comp_value - prev_comp_value - 1, diff_16bit_limb[m] + 65536*diff_high_limb[m]);
+                lookup U16(diff_16bit_limb[m]);
+                lookup U10(diff_high_limb[m]);
+            }
+            for j in 0..4 {
+                lookup U8(mod_p(int(w15[j])));
+                lookup U8(mod_p(int(w2[j])));
+                lookup U8(mod_p(int(w16[j])));
+                lookup U8(mod_p(int(w7[j])));
+                lookup U8(mod_p(int(prev_wi[j])));
+                lookup U8(wi[j]);
+            }
+        }
+
+        // FixedRotateRightOperation / FixedShiftRightOperation. Only ShrCarry
+        // is gated: the reconstruction identities also hold on padding.
+        for g in 0..6 {
+            let rotation: int = 7;
+            if g == 1 { rotation = 18; }
+            if g == 2 { rotation = 3; }
+            if g == 3 { rotation = 17; }
+            if g == 4 { rotation = 19; }
+            if g == 5 { rotation = 10; }
+            let logical: bool = g == 2 || g == 5;
+            let bytes: int = rotation / 8;
+            let bits: int = rotation % 8;
+            let carry_multiplier: int = 256;
+            for k in 0..8 { if k < bits { carry_multiplier = carry_multiplier / 2; } }
+            let first_shift: field = 0;
+            let last_carry: field = 0;
+            for rev in 0..4 {
+                let j: int = 3 - rev;
+                let k: int = 4*g+j;
+                let x: field = 0;
+                if !logical || j + bytes < 4 {
+                    if g < 3 { x = mod_p(int(w15[(j+bytes)%4])); }
+                    else { x = mod_p(int(w2[(j+bytes)%4])); }
+                }
+                when is_real == 1 { lookup ShrCarry(shift[k], carry_bits[k], x, mod_p(bits)); }
+                if j == 3 { first_shift = shift[k]; }
+                else { assert_eq(shifted_word[k], shift[k] + last_carry*carry_multiplier); }
+                last_carry = carry_bits[k];
+            }
+            if logical { assert_eq(shifted_word[4*g+3], first_shift); }
+            else { assert_eq(shifted_word[4*g+3], first_shift + last_carry*carry_multiplier); }
+        }
+        when is_real == 1 {
+            for j in 0..4 {
+                lookup XorByte(s0_intermediate[j], shifted_word[j], shifted_word[4+j]);
+                lookup XorByte(s0[j], s0_intermediate[j], shifted_word[8+j]);
+                lookup XorByte(s1_intermediate[j], shifted_word[12+j], shifted_word[16+j]);
+                lookup XorByte(s1[j], s1_intermediate[j], shifted_word[20+j]);
+            }
+        }
+
+        // Add4Operation::eval: field identities, with one-hot carry flags.
+        assert_bool(is_real);
+        when is_real == 1 {
+            for j in 0..4 {
+                let a: field = mod_p(int(w16[j]));
+                let b: field = s0[j];
+                let c: field = mod_p(int(w7[j]));
+                let d: field = s1[j];
+                lookup U8(a);
+                lookup U8(b);
+                lookup U8(c);
+                lookup U8(d);
+                lookup U8(s2[j]);
+                let f0: field = add_carry_flag[4*j];
+                let f1: field = add_carry_flag[4*j+1];
+                let f2: field = add_carry_flag[4*j+2];
+                let f3: field = add_carry_flag[4*j+3];
+                assert_bool(f0);
+                assert_bool(f1);
+                assert_bool(f2);
+                assert_bool(f3);
+                assert_eq(f0 + f1 + f2 + f3, 1);
+                assert_eq(add_carry[j], f1 + 2*f2 + 3*f3);
+                let overflow: field = a + b + c + d - s2[j];
+                if j > 0 { overflow = overflow + add_carry[j-1]; }
+                assert_eq(add_carry[j]*256, overflow);
+            }
+        }
+        // air.rs binds the write value to Add4's result on every row, but
+        // does not pin either of them to the generator's zero on padding.
+        for j in 0..4 { assert_eq(wi[j], s2[j]); }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

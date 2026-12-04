@@ -1,0 +1,145 @@
+// syscall/chip.rs — one core or precompile row with explicit lookup counterparties.
+field KoalaBear;
+
+const W: int = 65536;
+// Model-local tags for LookupKind::Syscall and LookupKind::SyscallResult.
+const SYSCALL_KIND: int = 0;
+const RESULT_KIND: int = 1;
+
+public table U16(x: field) { predicate: range_u16(x); }
+bus SyscallHalves(shard: field, clk: field, id: field,
+                  a1_lo: field, a1_hi: field, a2_lo: field, a2_hi: field, linux: field);
+bus SyscallReduced(shard: field, clk: field, id: field, arg1: field, arg2: field);
+bus SysLinux(shard: field, clk: field, result_lo: field, result_hi: field,
+             arg1_lo: field, arg1_hi: field, arg2_lo: field, arg2_hi: field);
+bus Global(shard: field, clk: field, id: field, p0: field, p1: field, p2: field, p3: field,
+           is_send: field, is_receive: field, kind: field);
+
+table SyscallChip {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_linux: bool;
+    pub is_precompile: bool;
+    pub linux_precompile: bool;
+    pub shard: field;
+    pub clk: field;
+    pub syscall_id: field;
+    pub arg1: [u8; 4];
+    pub arg2: [u8; 4];
+    pub prev_a: [u8; 4];
+    pub result_word: [u8; 4];
+    wit arg1_lo: field;
+    wit arg1_hi: field;
+    wit arg2_lo: field;
+    wit arg2_hi: field;
+    wit result_lo: field;
+    wit result_hi: field;
+    // Independent counterparties for outgoing lookups.
+    aux syscall_sink: [field; 2];
+    aux linux_sink: [field; 6];
+    aux global_args_sink: [field; 4];
+    aux global_result_sink: [field; 2];
+
+    gen {
+        if is_real == 0 {
+            assume(shard == 0 && clk == 0 && syscall_id == 0 && is_linux == 0);
+            for i in 0..4 { assume(arg1[i] == 0 && arg2[i] == 0); }
+            arg1_lo = 0;
+            arg1_hi = 0;
+            arg2_lo = 0;
+            arg2_hi = 0;
+            result_lo = 0;
+            result_hi = 0;
+        } else {
+            if is_precompile == 1 { assume(is_linux == linux_precompile); } else {
+                assume(prev_a[2] == 1 || prev_a[1] != 0);
+                if prev_a[1] != 0 { assume(is_linux == 1); } else { assume(is_linux == 0); }
+            }
+            arg1_lo = mod_p(int(arg1[0])) + 256*mod_p(int(arg1[1]));
+            arg1_hi = mod_p(int(arg1[2])) + 256*mod_p(int(arg1[3]));
+            arg2_lo = mod_p(int(arg2[0])) + 256*mod_p(int(arg2[1]));
+            arg2_hi = mod_p(int(arg2[2])) + 256*mod_p(int(arg2[3]));
+            if is_linux == 1 {
+                result_lo = mod_p(int(result_word[0])) + 256*mod_p(int(result_word[1]));
+                result_hi = mod_p(int(result_word[2])) + 256*mod_p(int(result_word[3]));
+            } else { result_lo = 0; result_hi = 0; }
+        }
+        syscall_sink[0] = arg1_lo + W * arg1_hi;
+        syscall_sink[1] = arg2_lo + W * arg2_hi;
+        linux_sink[0] = result_lo;
+        linux_sink[1] = result_hi;
+        linux_sink[2] = arg1_lo;
+        linux_sink[3] = arg1_hi;
+        linux_sink[4] = arg2_lo;
+        linux_sink[5] = arg2_hi;
+        global_args_sink[0] = arg1_lo;
+        global_args_sink[1] = arg1_hi;
+        global_args_sink[2] = arg2_lo;
+        global_args_sink[3] = arg2_hi;
+        global_result_sink[0] = result_lo;
+        global_result_sink[1] = result_hi;
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_linux);
+        when 1 - mod_p(int(is_real)) { assert_zero(is_linux); }
+        when 1 - mod_p(int(is_linux)) { assert_zero(result_lo); assert_zero(result_hi); }
+        when is_real {
+            lookup U16(arg1_lo);
+            lookup U16(arg1_hi);
+            lookup U16(arg2_lo);
+            lookup U16(arg2_hi);
+        }
+
+        let a1_lo: field = mod_p(arg1[0]) + 256 * mod_p(arg1[1]);
+        let a1_hi: field = mod_p(arg1[2]) + 256 * mod_p(arg1[3]);
+        let a2_lo: field = mod_p(arg2[0]) + 256 * mod_p(arg2[1]);
+        let a2_hi: field = mod_p(arg2[2]) + 256 * mod_p(arg2[3]);
+        let r_lo: field = mod_p(result_word[0]) + 256 * mod_p(result_word[1]);
+        let r_hi: field = mod_p(result_word[2]) + 256 * mod_p(result_word[3]);
+        let real: field = mod_p(int(is_real));
+        let precompile: field = mod_p(int(is_precompile));
+        let linux: field = mod_p(int(is_linux));
+        let global_send: field = real * (1 - precompile);
+        let global_receive: field = real * precompile;
+
+        if is_precompile == 1 {
+            // Precompile shard: Global carries the incoming event from Core; local buses are outgoing.
+            send SyscallReduced(shard, clk, syscall_id,
+                                arg1_lo + W * arg1_hi, arg2_lo + W * arg2_hi; is_real);
+            receive SyscallReduced(shard, clk, syscall_id, syscall_sink[0], syscall_sink[1]; is_real);
+            send SysLinux(shard, clk, result_lo, result_hi, arg1_lo, arg1_hi, arg2_lo, arg2_hi; is_linux);
+            receive SysLinux(shard, clk, linux_sink[0], linux_sink[1],
+                             linux_sink[2], linux_sink[3], linux_sink[4], linux_sink[5]; is_linux);
+
+            send Global(shard, clk, syscall_id, arg1_lo, arg1_hi, arg2_lo, arg2_hi,
+                        global_send, global_receive, SYSCALL_KIND; is_real);
+            receive Global(shard, clk, syscall_id, a1_lo, a1_hi, a2_lo, a2_hi,
+                           global_send, global_receive, SYSCALL_KIND; is_real);
+            send Global(shard, clk, syscall_id, result_lo, result_hi, 0, 0,
+                        global_send, global_receive, RESULT_KIND; is_real);
+            receive Global(shard, clk, syscall_id, r_lo * linux, r_hi * linux, 0, 0,
+                           global_send, global_receive, RESULT_KIND; is_real);
+        } else {
+            // Core shard: local buses carry the incoming CPU event; Global is outgoing.
+            send SyscallHalves(shard, clk, syscall_id, a1_lo, a1_hi, a2_lo, a2_hi, is_linux; is_real);
+            receive SyscallHalves(shard, clk, syscall_id, arg1_lo, arg1_hi, arg2_lo, arg2_hi, is_linux; is_real);
+            send SysLinux(shard, clk, r_lo, r_hi, a1_lo, a1_hi, a2_lo, a2_hi; is_linux);
+            receive SysLinux(shard, clk, result_lo, result_hi, arg1_lo, arg1_hi, arg2_lo, arg2_hi; is_linux);
+
+            send Global(shard, clk, syscall_id, arg1_lo, arg1_hi, arg2_lo, arg2_hi,
+                        global_send, global_receive, SYSCALL_KIND; is_real);
+            receive Global(shard, clk, syscall_id,
+                           global_args_sink[0], global_args_sink[1], global_args_sink[2], global_args_sink[3],
+                           global_send, global_receive, SYSCALL_KIND; is_real);
+            send Global(shard, clk, syscall_id, result_lo, result_hi, 0, 0,
+                        global_send, global_receive, RESULT_KIND; is_real);
+            receive Global(shard, clk, syscall_id, global_result_sink[0], global_result_sink[1], 0, 0,
+                           global_send, global_receive, RESULT_KIND; is_real);
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

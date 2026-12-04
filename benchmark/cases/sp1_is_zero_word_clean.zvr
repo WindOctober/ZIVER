@@ -1,0 +1,49 @@
+// Control: SP1 IsZeroWordOperation (gate + field inverse)
+// Expected: CONSISTENT
+
+field BabyBear;
+
+table IsZeroWordOperation {
+    rows: 1;
+    pub a: [field; 4];
+    aux inv_a: [field; 4];
+    wit byte_is_zero: [field; 4];
+    wit lo_zero: field;
+    wit hi_zero: field;
+    wit result: field;
+
+    gen {
+        for i in 0..4 {
+            if a[i] == 0 {
+                inv_a[i] = 0;
+                byte_is_zero[i] = 1;
+            } else {
+                inv_a[i] = inv(a[i]);
+                byte_is_zero[i] = 0;
+            }
+        }
+        lo_zero = byte_is_zero[0] * byte_is_zero[1];
+        hi_zero = byte_is_zero[2] * byte_is_zero[3];
+        result = lo_zero * hi_zero;
+    }
+
+    constraints {
+        for i in 0..4 {
+            assert_eq(byte_is_zero[i], 1 - a[i] * inv_a[i]);
+            assert_zero(a[i] * byte_is_zero[i]);
+            assert_bool(byte_is_zero[i]);
+        }
+        assert_bool(lo_zero);
+        assert_bool(hi_zero);
+        assert_bool(result);
+        assert_eq(lo_zero, byte_is_zero[0] * byte_is_zero[1]);
+        assert_eq(hi_zero, byte_is_zero[2] * byte_is_zero[3]);
+        assert_eq(result, lo_zero * hi_zero);
+    }
+}
+
+verify {
+    mode: both;
+    solver: auto;
+    scope: row;
+}

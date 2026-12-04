@@ -1,0 +1,67 @@
+// Cairo-M preprocessed/bitwise.rs: stacked fixed columns and lookup counts.
+
+field M31;
+
+const OP_SIZE: int = 65536;
+const TABLE_SIZE: int = 262144;
+bus Bitwise(op: field, a: field, b: field, result: field);
+
+table PreprocessedBitwise {
+    rows: 1;
+    pub slot: field;
+    pub op: field;
+    pub a: u8;
+    pub b: u8;
+    pub lookup_count: field;
+    wit res: field;
+    wit multiplicity: field;
+
+    gen {
+        assume(int(slot) < TABLE_SIZE);
+        res = 0;
+        if int(slot) < 3 * OP_SIZE {
+            assume(int(op) == int(slot) / OP_SIZE);
+            assume(int(a) == int(slot) / 256 % 256);
+            assume(int(b) == int(slot) % 256);
+            if op == 0 {
+                res = mod_p(bit_and(int(a), int(b)));
+            } else {
+                if op == 1 {
+                    res = mod_p(bit_or(int(a), int(b)));
+                } else {
+                    res = mod_p(bit_xor(int(a), int(b)));
+                }
+            }
+        } else {
+            assume(op == 0 && a == 0 && b == 0);
+        }
+        multiplicity = lookup_count;
+    }
+
+    constraints {
+        // Fix the preprocessed result even when there are no lookups at this slot.
+        let expected_res: field = 0;
+        if int(slot) < 3 * OP_SIZE {
+            if op == 0 {
+                expected_res = mod_p(bit_and(int(a), int(b)));
+            } else {
+                if op == 1 {
+                    expected_res = mod_p(bit_or(int(a), int(b)));
+                } else {
+                    expected_res = mod_p(bit_xor(int(a), int(b)));
+                }
+            }
+        }
+        assert_eq(res, expected_res);
+
+        send Bitwise(op, a, b, res; multiplicity);
+        // Aggregate caller requests already routed to the selected slot.
+        receive Bitwise(op, a, b, expected_res; lookup_count);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

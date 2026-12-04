@@ -1,0 +1,138 @@
+// Ziren-V2 alu/mul/mod.rs and alu/mul/utils.rs.
+// One ALU row; fetch, access history, and CPU chaining are outside this cut.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table ByteMsb(bit: field, byte: field) {
+    predicate: range_u8(byte) && int(bit) == int(byte) / 128;
+}
+
+table Mul {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_mul: bool;
+    pub is_mult: bool;
+    pub is_multu: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub dest_is_zero: bool;
+    pub hi_record_is_real: bool;
+    wit a: [field; 4];
+    wit mul_b_msb: field;
+    wit mul_c_msb: field;
+    wit b_sign_extend: field;
+    wit c_sign_extend: field;
+    wit product: [field; 8];
+    wit mul_carry: [field; 8];
+    wit hi: [field; 4];
+    // The HI access value is scratch when there is no HI write.
+    aux hi_access_value: [field; 4];
+
+    gen {
+        assume(int(is_mul) + int(is_mult) + int(is_multu) == int(is_real));
+        assume(int(hi_record_is_real) == int(is_mult) + int(is_multu));
+        if is_real == 0 {
+            assume(dest_is_zero == 0);
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                a[i] = 0;
+            }
+            mul_b_msb = 0;
+            mul_c_msb = 0;
+            b_sign_extend = 0;
+            c_sign_extend = 0;
+            for i in 0..8 {
+                product[i] = 0;
+                mul_carry[i] = 0;
+            }
+            for i in 0..4 { hi[i] = 0; hi_access_value[i] = 0; }
+        } else {
+            mul_b_msb = mod_p(int(b[3]) / 128);
+            mul_c_msb = mod_p(int(c[3]) / 128);
+            b_sign_extend = mod_p(int(is_mult))*mul_b_msb;
+            c_sign_extend = mod_p(int(is_mult))*mul_c_msb;
+            let carry_in: int = 0;
+            for k in 0..8 {
+                let total: int = carry_in;
+                for i in 0..8 {
+                    if i <= k {
+                        let bb: int = 255*int(b_sign_extend);
+                        let cc: int = 255*int(c_sign_extend);
+                        if i < 4 { bb = int(b[i]); }
+                        if k-i < 4 { cc = int(c[k-i]); }
+                        total = total + bb*cc;
+                    }
+                }
+                carry_in = total / 256;
+                mul_carry[k] = mod_p(carry_in);
+                product[k] = mod_p(total % 256);
+            }
+            for i in 0..4 {
+                if dest_is_zero == 1 { a[i] = 0; } else { a[i] = product[i]; }
+                if hi_record_is_real == 1 { hi[i] = product[i+4]; }
+                else { hi[i] = 0; }
+                hi_access_value[i] = hi[i];
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_mul);
+        assert_bool(is_mult);
+        assert_bool(is_multu);
+        assert_bool(hi_record_is_real);
+        let has_hi: field = mod_p(int(is_mult)) + mod_p(int(is_multu));
+        when is_real == 1 { assert_eq(mod_p(int(is_mul)) + has_hi, 1); }
+        when is_real == 0 { assert_zero(hi_record_is_real); }
+        when hi_record_is_real == 1 { assert_eq(has_hi, 1); }
+        when has_hi { assert_eq(hi_record_is_real, 1); }
+        assert_bool(mul_b_msb);
+        assert_bool(mul_c_msb);
+        assert_bool(b_sign_extend);
+        assert_bool(c_sign_extend);
+        when is_real == 1 {
+            lookup ByteMsb(mul_b_msb, mod_p(int(b[3])));
+            lookup ByteMsb(mul_c_msb, mod_p(int(c[3])));
+        }
+        assert_eq(b_sign_extend, mod_p(int(is_mult))*mul_b_msb);
+        assert_eq(c_sign_extend, mod_p(int(is_mult))*mul_c_msb);
+        when b_sign_extend { assert_eq(mul_b_msb, 1); }
+        when c_sign_extend { assert_eq(mul_c_msb, 1); }
+        let carry_in: field = 0;
+        for k in 0..8 {
+            let m: field = 0;
+            for i in 0..8 {
+                if i <= k {
+                    let bb: field = 255*b_sign_extend;
+                    let cc: field = 255*c_sign_extend;
+                    if i < 4 { bb = mod_p(int(b[i])); }
+                    if k-i < 4 { cc = mod_p(int(c[k-i])); }
+                    m = m + bb*cc;
+                }
+            }
+            assert_eq(product[k] - carry_in + 256*mul_carry[k], m);
+            carry_in = mul_carry[k];
+            when is_real == 1 {
+                lookup U16(mul_carry[k]);
+                lookup U8(product[k]);
+            }
+        }
+        for i in 0..4 {
+            when has_hi { assert_eq(hi[i], product[i+4]); }
+            when hi_record_is_real == 1 { assert_eq(hi_access_value[i], hi[i]); }
+            when is_mul == 1 { assert_zero(hi[i]); }
+            when is_real == 1 {
+                when dest_is_zero == 0 { assert_eq(a[i], product[i]); }
+            }
+        }
+        for i in 0..4 {
+            when is_real == 1 { lookup U8(a[i]); }
+            when dest_is_zero == 1 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

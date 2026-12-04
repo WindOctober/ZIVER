@@ -1,0 +1,94 @@
+// rWasm-zkVM (fluentlabs-xyz/rwasm-zkvm @ 6582b0c3): RWZ-02
+// Misaligned I32Load constrains `is_multi_aligned_load` only in one direction:
+// setting is_multi_aligned_load = 0 when addr % 4 != 0 exempts the high word
+// from MemoryBus, leaving high bytes unconstrained.
+// Sources:
+//   G: crates/rwasm/executor (reads both low and high words whenever addr % 4 != 0)
+//   C: crates/rwasm/machine/src/memory/instructions/air.rs:54-69
+// Expected verdict: INCONSISTENT (under)
+
+field BabyBear;
+
+bus MemoryBus(word_addr: field, val: field);
+bus MemSpec(base_word: field, lo_mem: field, hi_mem: field);
+
+map handoff: (ts: int, key: int) -> field { init: zero; }
+
+table LoadChip {
+    rows: 1;
+    pub base_word: field;
+    pub offset_mod4: u8;
+    pub lo_mem: field;
+    pub hi_mem: field;
+    wit is_multi_aligned: bool;
+    wit lo_word: field;
+    wit hi_word: field;
+
+    gen {
+        assume(offset_mod4 <= 3);
+        assume(int(base_word) + 1 < 2013265921);
+        lo_word = lo_mem;
+        if offset_mod4 != 0 {
+            is_multi_aligned = 1;
+            hi_word = hi_mem;
+        } else {
+            is_multi_aligned = 0;
+            hi_word = 0;
+        }
+        handoff[0] = (0, base_word);
+        handoff[1] = (0, lo_mem);
+        handoff[2] = (0, hi_mem);
+        handoff[3] = (0, mod_p(int(is_multi_aligned)));
+    }
+
+    constraints {
+        assert_bool(is_multi_aligned);
+        send MemSpec(base_word, lo_mem, hi_mem; 1);
+        receive MemoryBus(base_word, lo_word; 1);
+        when offset_mod4 == 0 {
+            assert_zero(is_multi_aligned);
+            assert_zero(hi_word);
+        }
+        when is_multi_aligned == 1 {
+            receive MemoryBus(base_word + 1, hi_word; 1);
+        }
+        // One-sided bug: omits `when offset_mod4 != 0 { assert_eq(is_multi_aligned, 1); }`
+        // so misaligned loads can set is_multi_aligned = 0 and leave hi_word unconstrained.
+    }
+}
+
+table MemProvider {
+    rows: 1;
+    aux base_word: field;
+    aux lo_mem: field;
+    aux hi_mem: field;
+    aux emit_hi: bool;
+
+    gen {
+        let (t0, bw) = handoff[0];
+        let (t1, lo) = handoff[1];
+        let (t2, hi) = handoff[2];
+        let (t3, en) = handoff[3];
+        base_word = bw;
+        lo_mem = lo;
+        hi_mem = hi;
+        if en == 1 {
+            emit_hi = 1;
+        } else {
+            emit_hi = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(emit_hi);
+        receive MemSpec(base_word, lo_mem, hi_mem; 1);
+        send MemoryBus(base_word, lo_mem; 1);
+        send MemoryBus(base_word + 1, hi_mem; emit_hi);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,47 @@
+// tools/pico/vm/src/chips/chips/riscv_program/{columns,constraints,traces}.rs
+// The opaque instruction and selector tuples use injective integer keys at the program boundary.
+field KoalaBear;
+
+bus Program(pc: [field; 3], opcode: field, instruction: int, selectors: int);
+
+table ProgramTable {
+    rows: 1;
+    pub is_padding: bool;
+    pub instruction_index: field;
+    pub pc_base: [u16; 3];
+    pub pc: [u16; 3];
+    pub opcode: field;
+    pub instruction: int;
+    pub selectors: int;
+    pub first_opcode: field;
+    pub first_instruction: int;
+    pub first_selectors: int;
+    pub pc_count: field;
+    wit multiplicity: field;
+
+    gen {
+        if is_padding {
+            for i in 0..3 { assume(pc[i] == pc_base[i]); }
+            assume(opcode == first_opcode && instruction == first_instruction && selectors == first_selectors);
+            multiplicity = 0;
+        } else {
+            let base = int(pc_base[0]) + 65536*int(pc_base[1]) + 4294967296*int(pc_base[2]);
+            let address = int(pc[0]) + 65536*int(pc[1]) + 4294967296*int(pc[2]);
+            assume(address == base + 4*int(instruction_index));
+            if instruction_index == 0 {
+                assume(opcode == first_opcode && instruction == first_instruction && selectors == first_selectors);
+            }
+            multiplicity = pc_count;
+        }
+    }
+
+    constraints {
+        let prep_pc: [field; 3] = pc;
+        receive Program(prep_pc, opcode, instruction, selectors; multiplicity);
+        let count = pc_count;
+        if is_padding { count = 0; }
+        send Program(prep_pc, opcode, instruction, selectors; count);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

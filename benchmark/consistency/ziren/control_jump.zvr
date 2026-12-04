@@ -1,0 +1,182 @@
+// control_flow/jump/{air,trace}.rs; operations/{add,koala_bear_word}.rs; frame/mod.rs.
+// Faithful JumpChip trace model within reachable code memory (MAX_CODE_MEMORY = 0x3F00_0000):
+// - StateBus binds only `next_pc.reduce()` (scalar); `AddOperation` checks `U8(next_pc[i])` only on `is_jumpdirect`.
+// - `jump/trace.rs:111` populates `op_a_range_checker` and `ByteLtuBus` from `event.a = next_pc + 4`
+//   even when `op_a_0 == 1`, causing Byte-bus LogUp imbalance for `event.a >= 0x0100_0000` (R2-S03-01).
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table LTU(x: field, y: field) { predicate: range_u8(x) && range_u8(y) && range_u8(y - x - 1); }
+bus ByteLtuBus(a: field, b: field);
+
+// Generator-only handoff from jump/trace.rs:111 to ByteChip multiplicity.
+map blu: (key: int, slot: int) -> field { init: zero; }
+
+table ControlJump {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_jump: bool;
+    pub is_jumpi: bool;
+    pub is_jumpdirect: bool;
+    pub pc: field;
+    pub shard: field;
+    pub clk: field;
+    // Scalar next_pc arriving via StateBus (`eval_instruction_frame` line 49).
+    pub next_pc_val: field;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub op_a_0: bool;
+    wit next_pc: [field; 4];
+    wit next_next_pc: [field; 4];
+    wit a: [u8; 4];
+    aux link_max: field;
+    aux next_pc_max: field;
+    aux next_next_pc_max: field;
+
+    gen {
+        assume(int(is_jump) + int(is_jumpi) + int(is_jumpdirect) == int(is_real));
+        if is_real == 0 {
+            assume(pc == 0 && next_pc_val == 0);
+            for i in 0..4 {
+                next_pc[i] = 0;
+                next_next_pc[i] = 0;
+                a[i] = 0;
+            }
+            link_max = 0;
+            next_pc_max = 0;
+            next_next_pc_max = 0;
+            blu[0] = (0, 0);
+        } else {
+            let npc: int = int(next_pc_val);
+            // Full-system Ziren-V2 invariant: code memory lies below MAX_CODE_MEMORY = 0x3F00_0000 (program.rs:28).
+            assume(npc < 0x3F000000);
+            let npc_b0: int = npc % 256;
+            let npc_b1: int = (npc / 256) % 256;
+            let npc_b2: int = (npc / 65536) % 256;
+            let npc_b3: int = npc / 16777216;
+            next_pc[0] = npc_b0;
+            next_pc[1] = npc_b1;
+            next_pc[2] = npc_b2;
+            next_pc[3] = npc_b3;
+
+            let ev_link: int = npc + 4;
+            if op_a_0 == 1 {
+                for i in 0..4 { a[i] = 0; }
+            } else {
+                a[0] = ev_link % 256;
+                a[1] = (ev_link / 256) % 256;
+                a[2] = (ev_link / 65536) % 256;
+                a[3] = ev_link / 16777216;
+            }
+            if is_jumpdirect == 1 {
+                let k: int = 0;
+                let s0: int = npc_b0 + int(b[0]);
+                next_next_pc[0] = s0 % 256;
+                k = s0 / 256;
+                let s1: int = npc_b1 + int(b[1]) + k;
+                next_next_pc[1] = s1 % 256;
+                k = s1 / 256;
+                let s2: int = npc_b2 + int(b[2]) + k;
+                next_next_pc[2] = s2 % 256;
+                k = s2 / 256;
+                let s3: int = npc_b3 + int(b[3]) + k;
+                next_next_pc[3] = s3 % 256;
+                let nnpc: int = (npc + int(b[0]) + 256*int(b[1]) + 65536*int(b[2]) + 16777216*int(b[3])) % 4294967296;
+                assume(nnpc < 0x3F000000);
+                if (s3 % 256) == 127 { next_next_pc_max = 1; } else { next_next_pc_max = 0; }
+            } else {
+                let bv: int = int(b[0]) + 256*int(b[1]) + 65536*int(b[2]) + 16777216*int(b[3]);
+                assume(bv < 0x3F000000);
+                for i in 0..4 { next_next_pc[i] = b[i]; }
+                if b[3] == 127 { next_next_pc_max = 1; } else { next_next_pc_max = 0; }
+            }
+            // Bug (jump/trace.rs:111): populates op_a_range_checker and ByteLtuBus from event.a (npc + 4),
+            // even when op_a_0 == 1 zeroes `link` (`a`).
+            let ev_link_b3: int = ev_link / 16777216;
+            if ev_link_b3 == 127 {
+                link_max = 1;
+                blu[0] = (0, 0);
+            } else {
+                link_max = 0;
+                blu[0] = (mod_p(ev_link_b3), 1);
+            }
+            if npc_b3 == 127 { next_pc_max = 1; } else { next_pc_max = 0; }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_jump);
+        assert_bool(is_jumpi);
+        assert_bool(is_jumpdirect);
+        assert_eq(mod_p(int(is_jump)) + mod_p(int(is_jumpi)) + mod_p(int(is_jumpdirect)), is_real);
+        when is_real {
+            // StateBus binds only next_pc.reduce() to the scalar next_pc_val (jump/air.rs:49).
+            assert_eq(next_pc[0] + 256*next_pc[1] + 65536*next_pc[2] + 16777216*next_pc[3], next_pc_val);
+            when op_a_0 { for i in 0..4 { assert_zero(mod_p(int(a[i]))); } }
+            when 1 - mod_p(int(op_a_0)) {
+                assert_eq(
+                    mod_p(int(a[0])) + 256*mod_p(int(a[1])) + 65536*mod_p(int(a[2])) + 16777216*mod_p(int(a[3])),
+                    next_pc[0] + 256*next_pc[1] + 65536*next_pc[2] + 16777216*next_pc[3] + 4
+                );
+            }
+        }
+        for i in 0..4 {
+            when mod_p(int(is_jump)) + mod_p(int(is_jumpi)) { assert_eq(next_next_pc[i], mod_p(int(b[i]))); }
+        }
+        assert_bool(link_max);
+        when 1 - mod_p(int(is_real)) { assert_zero(link_max); }
+        when link_max {
+            assert_eq(mod_p(int(a[3])), 127);
+            assert_zero(mod_p(int(a[0])) + mod_p(int(a[1])) + mod_p(int(a[2])));
+        }
+        send ByteLtuBus(mod_p(int(a[3])), 127; mod_p(int(is_real)) - link_max);
+        assert_bool(next_pc_max);
+        when 1 - mod_p(int(is_real)) { assert_zero(next_pc_max); }
+        when next_pc_max {
+            assert_eq(next_pc[3], 127);
+            assert_zero(next_pc[0] + next_pc[1] + next_pc[2]);
+        }
+        when mod_p(int(is_real)) - next_pc_max { lookup LTU(next_pc[3], 127); }
+        assert_bool(next_next_pc_max);
+        when 1 - mod_p(int(is_real)) { assert_zero(next_next_pc_max); }
+        when next_next_pc_max {
+            assert_eq(next_next_pc[3], 127);
+            assert_zero(next_next_pc[0] + next_next_pc[1] + next_next_pc[2]);
+        }
+        when mod_p(int(is_real)) - next_next_pc_max { lookup LTU(next_next_pc[3], 127); }
+        let carry: field = 0;
+        for i in 0..4 {
+            carry = (next_pc[i] + mod_p(int(b[i])) - next_next_pc[i] + carry)*2122383361;
+            when is_jumpdirect {
+                assert_bool(carry);
+                lookup U8(next_pc[i]);
+                lookup U8(mod_p(int(b[i])));
+                lookup U8(next_next_pc[i]);
+            }
+        }
+    }
+}
+
+table ByteLtuRow {
+    rows: 1;
+    aux row_a: field;
+    aux mult: field;
+
+    gen {
+        let (a_val, m_val) = blu[0];
+        row_a = a_val;
+        mult = m_val;
+    }
+
+    constraints {
+        assert_bool(mult);
+        when mult {
+            lookup LTU(row_a, 127);
+        }
+        receive ByteLtuBus(row_a, 127; mult);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

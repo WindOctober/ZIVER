@@ -1,0 +1,89 @@
+// Control: SP1 4-byte AddOperation (gate + byte lookup)
+// Expected: CONSISTENT
+
+field BabyBear;
+
+const BASE: int = 256;
+
+public table ByteRange(x: field) {
+    predicate: 0 <= int(x) && int(x) <= 255;
+}
+
+table AddOperation {
+    rows: 1;
+    pub a: [u8; 4];
+    pub b: [u8; 4];
+    wit value: [field; 4];
+    wit carry: [bool; 3];
+
+    gen {
+        let s0: int = int(a[0]) + int(b[0]);
+        if s0 >= BASE {
+            carry[0] = 1;
+            value[0] = mod_p(s0 - BASE);
+        } else {
+            carry[0] = 0;
+            value[0] = mod_p(s0);
+        }
+
+        let s1: int = int(a[1]) + int(b[1]) + int(carry[0]);
+        if s1 >= BASE {
+            carry[1] = 1;
+            value[1] = mod_p(s1 - BASE);
+        } else {
+            carry[1] = 0;
+            value[1] = mod_p(s1);
+        }
+
+        let s2: int = int(a[2]) + int(b[2]) + int(carry[1]);
+        if s2 >= BASE {
+            carry[2] = 1;
+            value[2] = mod_p(s2 - BASE);
+        } else {
+            carry[2] = 0;
+            value[2] = mod_p(s2);
+        }
+
+        let s3: int = int(a[3]) + int(b[3]) + int(carry[2]);
+        if s3 >= BASE {
+            value[3] = mod_p(s3 - BASE);
+        } else {
+            value[3] = mod_p(s3);
+        }
+    }
+
+    constraints {
+        for i in 0..4 {
+            lookup ByteRange(mod_p(int(a[i])));
+            lookup ByteRange(mod_p(int(b[i])));
+            lookup ByteRange(value[i]);
+        }
+        for i in 0..3 {
+            assert_bool(carry[i]);
+        }
+
+        let ov0: field = mod_p(int(a[0])) + mod_p(int(b[0])) - value[0];
+        let ov1: field = mod_p(int(a[1])) + mod_p(int(b[1])) - value[1] + mod_p(int(carry[0]));
+        let ov2: field = mod_p(int(a[2])) + mod_p(int(b[2])) - value[2] + mod_p(int(carry[1]));
+        let ov3: field = mod_p(int(a[3])) + mod_p(int(b[3])) - value[3] + mod_p(int(carry[2]));
+
+        assert_zero(ov0 * (ov0 - 256));
+        assert_zero(ov1 * (ov1 - 256));
+        assert_zero(ov2 * (ov2 - 256));
+        assert_zero(ov3 * (ov3 - 256));
+
+        assert_zero(mod_p(int(carry[0])) * (ov0 - 256));
+        assert_zero(mod_p(int(carry[1])) * (ov1 - 256));
+        assert_zero(mod_p(int(carry[2])) * (ov2 - 256));
+
+        assert_zero((mod_p(int(carry[0])) - 1) * ov0);
+        assert_zero((mod_p(int(carry[1])) - 1) * ov1);
+        assert_zero((mod_p(int(carry[2])) - 1) * ov2);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

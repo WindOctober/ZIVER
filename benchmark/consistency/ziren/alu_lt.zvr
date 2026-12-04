@@ -1,0 +1,144 @@
+// Ziren-V2 alu/lt/mod.rs.
+// One ALU row; fetch, access history, and CPU chaining are outside this cut.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table Mask7(masked: field, byte: field) {
+    predicate: range_u8(byte) && int(masked) == int(byte) % 128;
+}
+public table ByteLtu(lt: field, b: field, c: field) {
+    predicate: range_u8(b) && range_u8(c)
+        && ((lt == 1 && int(b) < int(c)) || (lt == 0 && int(b) >= int(c)));
+}
+
+table Lt {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_slt: bool;
+    pub is_sltu: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub dest_is_zero: bool;
+    wit a: [field; 4];
+    wit b_masked: field;
+    wit c_masked: field;
+    wit msb_b: field;
+    wit msb_c: field;
+    wit bit_b: field;
+    wit bit_c: field;
+    wit is_sign_eq: field;
+    wit is_comp_eq: field;
+    wit sltu: field;
+    wit byte_flags: [field; 4];
+    wit comparison_bytes: [field; 2];
+    // Inverse of the differing comparison bytes; free on equality.
+    aux not_eq_inv: field;
+
+    gen {
+        assume(int(is_slt) + int(is_sltu) == int(is_real));
+        if is_real == 0 {
+            assume(dest_is_zero == 0);
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                a[i] = 0;
+            }
+            b_masked = 0;
+            c_masked = 0;
+            msb_b = 0;
+            msb_c = 0;
+            bit_b = 0;
+            bit_c = 0;
+            is_sign_eq = 0;
+            is_comp_eq = 0;
+            sltu = 0;
+            not_eq_inv = 0;
+            for i in 0..4 { byte_flags[i] = 0; }
+            for i in 0..2 { comparison_bytes[i] = 0; }
+        } else {
+            b_masked = mod_p(int(b[3]) % 128);
+            c_masked = mod_p(int(c[3]) % 128);
+            msb_b = mod_p(int(b[3]) / 128);
+            msb_c = mod_p(int(c[3]) / 128);
+            bit_b = msb_b*mod_p(int(is_slt));
+            bit_c = msb_c*mod_p(int(is_slt));
+            if bit_b == bit_c { is_sign_eq = 1; }
+            else { is_sign_eq = 0; }
+            is_comp_eq = 1;
+            sltu = 0;
+            not_eq_inv = 0;
+            comparison_bytes[0] = 0;
+            comparison_bytes[1] = 0;
+            for k in 0..4 {
+                let bb: field = mod_p(int(b[3-k]));
+                let cc: field = mod_p(int(c[3-k]));
+                if k == 0 && mod_p(int(is_slt)) == 1 { bb = b_masked; cc = c_masked; }
+                byte_flags[3-k] = 0;
+                if is_comp_eq == 1 && bb != cc {
+                    byte_flags[3-k] = 1;
+                    is_comp_eq = 0;
+                    comparison_bytes[0] = bb;
+                    comparison_bytes[1] = cc;
+                    not_eq_inv = inv(bb - cc);
+                    if int(bb) < int(cc) { sltu = 1; }
+                }
+            }
+            a[0] = (1 - mod_p(int(dest_is_zero)))*(bit_b*(1 - bit_c) + is_sign_eq*sltu);
+            for i in 1..4 { a[i] = 0; }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_slt);
+        assert_bool(is_sltu);
+        assert_eq(mod_p(int(is_slt)) + mod_p(int(is_sltu)), is_real);
+        when mod_p(int(is_real)) {
+            lookup Mask7(b_masked, mod_p(int(b[3])));
+            lookup Mask7(c_masked, mod_p(int(c[3])));
+            lookup ByteLtu(sltu, comparison_bytes[0], comparison_bytes[1]);
+        }
+        assert_eq(bit_b, msb_b*mod_p(int(is_slt)));
+        assert_eq(bit_c, msb_c*mod_p(int(is_slt)));
+        assert_eq(msb_b, (mod_p(int(b[3])) - b_masked)*2114060289);
+        assert_eq(msb_c, (mod_p(int(c[3])) - c_masked)*2114060289);
+        assert_bool(is_sign_eq);
+        when is_sign_eq { assert_eq(bit_b, bit_c); }
+        when mod_p(int(is_real)) {
+            assert_zero((1 - is_sign_eq)*(bit_b + bit_c - 1));
+        }
+        assert_eq(a[0], (1 - mod_p(int(dest_is_zero)))*(bit_b*(1 - bit_c) + is_sign_eq*sltu));
+
+        let sum_flags: field = byte_flags[0] + byte_flags[1] + byte_flags[2] + byte_flags[3];
+        assert_bool(sum_flags);
+        assert_bool(is_comp_eq);
+        when mod_p(int(is_real)) { assert_eq(1 - is_comp_eq, sum_flags); }
+        let visited: field = 0;
+        let bb_sum: field = 0;
+        let cc_sum: field = 0;
+        for k in 0..4 {
+            let bb: field = mod_p(int(b[3-k]));
+            let cc: field = mod_p(int(c[3-k]));
+            if k == 0 {
+                bb = bb*mod_p(int(is_sltu)) + b_masked*mod_p(int(is_slt));
+                cc = cc*mod_p(int(is_sltu)) + c_masked*mod_p(int(is_slt));
+            }
+            assert_bool(byte_flags[3-k]);
+            visited = visited + byte_flags[3-k];
+            bb_sum = bb_sum + bb*byte_flags[3-k];
+            cc_sum = cc_sum + cc*byte_flags[3-k];
+            assert_zero((1 - visited)*(bb - cc));
+            assert_zero(is_comp_eq*visited);
+        }
+        assert_eq(comparison_bytes[0], bb_sum);
+        assert_eq(comparison_bytes[1], cc_sum);
+        assert_zero((1 - is_comp_eq)*(not_eq_inv*(comparison_bytes[0] - comparison_bytes[1]) - mod_p(int(is_real))));
+        for i in 1..4 { assert_zero(a[i]); }
+        for i in 0..4 {
+            when is_real == 1 { lookup U8(a[i]); }
+            when dest_is_zero == 1 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

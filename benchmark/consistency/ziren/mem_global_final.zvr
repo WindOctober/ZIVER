@@ -1,0 +1,218 @@
+// memory/global.rs — Finalize AIR and two consecutive control-bus slots.
+field KoalaBear;
+
+bus WindowSide(side: field);
+bus Presence(side: field, is_real: field);
+bus Control(index: field, addr: field, valid: field);
+bus GlobalMemory(shard: field, clk: field, addr: field, b0: field, b1: field, b2: field, b3: field,
+                 send_flag: field, receive_flag: field);
+
+boundary {
+    constraints {
+        send WindowSide(0; 1);
+        send WindowSide(1; 1);
+    }
+}
+
+table MemoryGlobalFinalize {
+    rows: 2;
+    observe_when: is_real;
+    pub window_side: bool;
+    pub peer_is_real: bool;
+    pub is_real: bool;
+    pub is_comp: bool;
+    pub addr: field;
+    pub prev_addr: field;
+    pub previous_shard_addr: field;
+    pub shard: field;
+    pub timestamp: field;
+    pub index: field;
+    pub prev_valid: field;
+    pub value_word: [u8; 4];
+    wit prev_addr_bits: [field; 32];
+    wit addr_bits: [field; 32];
+    wit prev_addr_top_and: [field; 6];
+    wit addr_top_and: [field; 6];
+    aux value: [field; 32];
+    aux lt_flags: [field; 32];
+    aux index_inv: field;
+    wit index_zero: field;
+    aux prev_addr_inv: field;
+    wit prev_addr_zero: field;
+    aux value_sink: [field; 4];
+    aux control_addr_sink: field;
+    aux control_valid_sink: field;
+
+    gen {
+        if window_side == 0 { assume(next(window_side) == 1); }
+        else { assume(prev(window_side) == 0); }
+        if next(window_side) != window_side { assume(next(is_real) == peer_is_real); }
+        if prev(window_side) != window_side { assume(prev(is_real) == peer_is_real); }
+        if window_side == 0 && is_real == 1 && peer_is_real == 1 {
+            if next(window_side) == 1 {
+                assume(next(index) == index+1 && next(prev_addr) == addr);
+                assume(next(prev_valid) == mod_p(int(is_comp)));
+            }
+            if prev(window_side) == 1 {
+                assume(prev(index) == index+1 && prev(prev_addr) == addr);
+                assume(prev(prev_valid) == mod_p(int(is_comp)));
+            }
+        }
+        control_addr_sink = addr;
+        control_valid_sink = mod_p(int(is_comp));
+        let weight: int = 1;
+        let byte_weight: int = 1;
+        for j in 0..4 {
+            value_sink[j] = mod_p(int(value_word[j]));
+            byte_weight = 1;
+            for i in 0..8 {
+                let k: int = j*8+i;
+                value[k] = mod_p((int(value_word[j])/byte_weight)%2);
+                addr_bits[k] = mod_p((int(addr)/weight)%2);
+                prev_addr_bits[k] = mod_p((int(prev_addr)/weight)%2);
+                weight = 2*weight;
+                byte_weight = 2*byte_weight;
+            }
+        }
+        let a_and: field = addr_bits[24];
+        let p_and: field = prev_addr_bits[24];
+        for i in 0..6 {
+            a_and = a_and*addr_bits[25+i];
+            p_and = p_and*prev_addr_bits[25+i];
+            addr_top_and[i] = a_and;
+            prev_addr_top_and[i] = p_and;
+        }
+        if is_real == 0 {
+            assume(addr == 0 && prev_addr == 0 && index == 0 && prev_valid == 0);
+            assume(shard == 0 && timestamp == 0 && is_comp == 0);
+            for j in 0..4 { assume(value_word[j] == 0); }
+            index_zero = 0;
+            index_inv = 0;
+            prev_addr_zero = 0;
+            prev_addr_inv = 0;
+        } else {
+            assume(window_side == 0 || peer_is_real == 1);
+            if index == 0 {
+                index_zero = 1;
+                index_inv = 0;
+                assume(prev_valid == 1 && prev_addr == previous_shard_addr);
+            } else {
+                index_zero = 0;
+                index_inv = inv(index);
+            }
+            if prev_addr == 0 {
+                prev_addr_zero = 1;
+                prev_addr_inv = 0;
+            } else {
+                prev_addr_zero = 0;
+                prev_addr_inv = inv(prev_addr);
+            }
+            assume((is_comp == 0 && index == 0 && prev_addr == 0) ||
+                   (is_comp == 1 && (index != 0 || prev_addr != 0)));
+            if is_comp == 0 {
+                assume(addr == 0);
+                for j in 0..4 { assume(value_word[j] == 0); }
+            }
+        }
+        if is_comp == 1 { assume(int(prev_addr) < int(addr)); }
+        let visited: field = 0;
+        for j in 0..32 {
+            let i: int = 31-j;
+            if is_comp == 1 && visited == 0 && prev_addr_bits[i] != addr_bits[i] {
+                lt_flags[i] = 1;
+                visited = 1;
+            } else { lt_flags[i] = 0; }
+        }
+    }
+
+    constraints {
+        let real: field = mod_p(int(is_real));
+        let comp: field = mod_p(int(is_comp));
+        assert_bool(real);
+        assert_bool(comp);
+        assert_eq(comp, real*(1-prev_addr_zero*index_zero));
+        when real {
+            assert_eq(index_zero, 1-index_inv*index);
+            assert_bool(index_zero);
+            when index_zero { assert_zero(index); }
+            assert_eq(prev_addr_zero, 1-prev_addr_inv*prev_addr);
+            assert_bool(prev_addr_zero);
+            when prev_addr_zero { assert_zero(prev_addr); }
+        }
+
+        let a_pack: field = 0;
+        let p_pack: field = 0;
+        let a_lower: field = 0;
+        let p_lower: field = 0;
+        let weight: field = 1;
+        let flag_a: field = 0;
+        let flag_p: field = 0;
+        let visited: field = 0;
+        for j in 0..32 {
+            let i: int = 31-j;
+            assert_bool(value[j]);
+            when real { assert_bool(addr_bits[j]); assert_bool(prev_addr_bits[j]); }
+            a_pack = a_pack + weight*addr_bits[j];
+            p_pack = p_pack + weight*prev_addr_bits[j];
+            weight = 2*weight;
+            assert_bool(lt_flags[i]);
+            visited = visited + lt_flags[i];
+            flag_a = flag_a + addr_bits[i]*lt_flags[i];
+            flag_p = flag_p + prev_addr_bits[i]*lt_flags[i];
+            when comp*(1-visited) { assert_eq(addr_bits[i], prev_addr_bits[i]); }
+            when real-comp { assert_zero(value[j]); }
+        }
+        for i in 0..24 {
+            a_lower = a_lower + addr_bits[i];
+            p_lower = p_lower + prev_addr_bits[i];
+        }
+        when real {
+            assert_eq(addr, a_pack);
+            assert_eq(prev_addr, p_pack);
+            assert_zero(addr_bits[31]);
+            assert_zero(prev_addr_bits[31]);
+            assert_eq(addr_top_and[0], addr_bits[24]*addr_bits[25]);
+            assert_eq(prev_addr_top_and[0], prev_addr_bits[24]*prev_addr_bits[25]);
+            for i in 1..6 {
+                assert_eq(addr_top_and[i], addr_top_and[i-1]*addr_bits[25+i]);
+                assert_eq(prev_addr_top_and[i], prev_addr_top_and[i-1]*prev_addr_bits[25+i]);
+            }
+            when addr_top_and[5] { assert_zero(a_lower); }
+            when prev_addr_top_and[5] { assert_zero(p_lower); }
+        }
+        when comp {
+            assert_eq(visited, 1);
+            assert_eq(flag_a, 1);
+            assert_zero(flag_p);
+        }
+        when real-comp { assert_zero(addr); }
+
+        let b0: field = 1*value[0] + 2*value[1] + 4*value[2] + 8*value[3] + 16*value[4] + 32*value[5] + 64*value[6] + 128*value[7];
+        let b1: field = 1*value[8] + 2*value[9] + 4*value[10] + 8*value[11] + 16*value[12] + 32*value[13] + 64*value[14] + 128*value[15];
+        let b2: field = 1*value[16] + 2*value[17] + 4*value[18] + 8*value[19] + 16*value[20] + 32*value[21] + 64*value[22] + 128*value[23];
+        let b3: field = 1*value[24] + 2*value[25] + 4*value[26] + 8*value[27] + 16*value[28] + 32*value[29] + 64*value[30] + 128*value[31];
+        send GlobalMemory(shard, timestamp, addr, b0, b1, b2, b3, 0, real; real);
+        receive GlobalMemory(shard, timestamp, addr, value_sink[0], value_sink[1],
+                             value_sink[2], value_sink[3], 0, real; real);
+
+        // The outgoing value port is free to match the AIR; the control
+        // endpoints close only the two window boundaries.
+        let side: field = mod_p(int(window_side));
+        let peer: field = mod_p(int(peer_is_real));
+        receive WindowSide(side; 1);
+        send Presence(side, real; 1);
+        receive Presence(1-side, peer; 1);
+        receive Control(index, prev_addr, prev_valid; real);
+        send Control(index+1, addr, comp; real);
+        let first_addr: field = prev_addr;
+        let first_valid: field = prev_valid;
+        when index == 0 {
+            first_addr = previous_shard_addr;
+            first_valid = 1;
+        }
+        send Control(index, first_addr, first_valid; real*(1-side*peer));
+        receive Control(index+1, control_addr_sink, control_valid_sink; real*(1-(1-side)*peer));
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

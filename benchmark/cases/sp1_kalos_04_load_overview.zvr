@@ -1,0 +1,106 @@
+// SP1 (Kalos-04): Load instruction omits `a_value == data` constraint when `mem_read_mult == 1`.
+// Expected: INCONSISTENT (under)
+
+field BabyBear;
+
+map memory: (clk: int, addr: int) -> field {
+    init: zero;
+}
+
+// Generator-only handoff of boundary memory endpoints.
+map mem_end: (ts: int, key: int) -> field {
+    init: zero;
+}
+
+bus MemoryBus(ts: field, addr: field, val: field);
+
+table CpuLoad {
+    rows: 1;
+    pub is_real: bool;
+    pub is_load: bool;
+    pub clk: field;
+    pub addr: field;
+    wit mem_read_mult: field;
+    wit prev_ts: field;
+    wit prev_data: field;
+    wit data: field;
+    wit a_value: field;
+
+    gen {
+        mem_read_mult = mod_p(int(is_real)) * mod_p(int(is_load));
+        if mem_read_mult == 1 {
+            assume(int(clk) < 2013265920);
+            let (read_ts, read_data) = memory[int(addr)];
+            prev_ts = mod_p(read_ts);
+            prev_data = read_data;
+            data = prev_data;
+            memory[int(addr)] = (int(clk) + 1, data);
+            a_value = data;
+            mem_end[0] = (int(clk) + 1, addr);
+            mem_end[1] = (1, data);
+        } else {
+            prev_ts = 0;
+            prev_data = 0;
+            data = 0;
+            a_value = 0;
+            mem_end[0] = (0, 0);
+            mem_end[1] = (0, 0);
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_load);
+        assert_eq(mem_read_mult, mod_p(int(is_real)) * mod_p(int(is_load)));
+        when mem_read_mult == 1 {
+            assert_eq(prev_data, data);
+            assert(int(prev_ts) < int(clk + 1));
+            // Missing: assert_eq(a_value, data);
+        }
+        when mem_read_mult == 0 {
+            assert_zero(prev_ts);
+            assert_zero(prev_data);
+            assert_zero(data);
+            assert_zero(a_value);
+        }
+        receive MemoryBus(prev_ts, addr, prev_data; mem_read_mult);
+        send MemoryBus(clk + 1, addr, data; mem_read_mult);
+    }
+}
+
+boundary {
+    aux addr: field;
+    aux end_ts: field;
+    aux end_val: field;
+    aux is_active: bool;
+
+    gen {
+        let (ts, a) = mem_end[0];
+        let (act, val) = mem_end[1];
+        addr = a;
+        end_ts = mod_p(ts);
+        end_val = val;
+        if act == 1 {
+            is_active = 1;
+        } else {
+            is_active = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(is_active);
+        when is_active == 0 {
+            assert_zero(addr);
+            assert_zero(end_ts);
+            assert_zero(end_val);
+        }
+        send MemoryBus(0, addr, 0; is_active);
+        receive MemoryBus(end_ts, addr, end_val; is_active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

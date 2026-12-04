@@ -1,0 +1,108 @@
+// Pico chips/alu/bitwise/{constraints,traces}.rs; gadgets/{bitwise_u16,bitwise,u16_to_u8}.rs.
+// One value slot; the external ALU bus is not balanced here.
+
+field KoalaBear;
+
+const B: int = 256;
+// The two opcode parameters give the result bits for inputs 01 and 11.
+public table ByteBitwise(z: field, x: field, y: field, either: field, both: field) {
+    predicate: range_u8(z) && range_u8(x) && range_u8(y)
+        && (int(z) % 2) == int(either) * ((int(x) % 2) + (int(y) % 2))
+            + (int(both) - 2 * int(either)) * (int(x) % 2) * (int(y) % 2)
+        && (int(z) / 2 % 2) == int(either) * ((int(x) / 2 % 2) + (int(y) / 2 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 2 % 2) * (int(y) / 2 % 2)
+        && (int(z) / 4 % 2) == int(either) * ((int(x) / 4 % 2) + (int(y) / 4 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 4 % 2) * (int(y) / 4 % 2)
+        && (int(z) / 8 % 2) == int(either) * ((int(x) / 8 % 2) + (int(y) / 8 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 8 % 2) * (int(y) / 8 % 2)
+        && (int(z) / 16 % 2) == int(either) * ((int(x) / 16 % 2) + (int(y) / 16 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 16 % 2) * (int(y) / 16 % 2)
+        && (int(z) / 32 % 2) == int(either) * ((int(x) / 32 % 2) + (int(y) / 32 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 32 % 2) * (int(y) / 32 % 2)
+        && (int(z) / 64 % 2) == int(either) * ((int(x) / 64 % 2) + (int(y) / 64 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 64 % 2) * (int(y) / 64 % 2)
+        && (int(z) / 128 % 2) == int(either) * ((int(x) / 128 % 2) + (int(y) / 128 % 2))
+            + (int(both) - 2 * int(either)) * (int(x) / 128 % 2) * (int(y) / 128 % 2);
+}
+
+table Bitwise {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_xor: bool;
+    pub is_or: bool;
+    pub is_and: bool;
+    pub b: [u16; 4];
+    pub c: [u16; 4];
+
+    wit b_low_bytes: [field; 4];
+    wit c_low_bytes: [field; 4];
+    wit result: [field; 8];
+    wit a: [field; 4];
+
+    gen {
+        assume(int(is_real) == int(is_xor) + int(is_or) + int(is_and));
+        if is_real == 0 {
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                b_low_bytes[i] = 0;
+                c_low_bytes[i] = 0;
+                a[i] = 0;
+            }
+            for i in 0..8 { result[i] = 0; }
+        } else {
+            for i in 0..4 {
+                b_low_bytes[i] = int(b[i]) % B;
+                c_low_bytes[i] = int(c[i]) % B;
+                let weight = 1;
+                for j in 0..2 {
+                    let byte = 0;
+                    let byte_weight = 1;
+                    for k in 0..8 {
+                        let x = (int(b[i]) / weight) % 2;
+                        let y = (int(c[i]) / weight) % 2;
+                        let bit = x * y;
+                        if is_xor == 1 { bit = x != y; }
+                        if is_or == 1 { bit = x + y - x * y; }
+                        byte = byte + int(bit) * byte_weight;
+                        byte_weight = 2 * byte_weight;
+                        weight = 2 * weight;
+                    }
+                    result[2 * i + j] = byte;
+                }
+                a[i] = int(result[2 * i]) + B * int(result[2 * i + 1]);
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_xor);
+        assert_bool(is_or);
+        assert_bool(is_and);
+        let xor_flag = mod_p(int(is_xor));
+        let or_flag = mod_p(int(is_or));
+        let and_flag = mod_p(int(is_and));
+        let active = xor_flag + or_flag + and_flag;
+        assert_bool(active);
+        assert_eq(mod_p(int(is_real)), active);
+
+        let inv_b = inv(mod_p(B));
+        let either = xor_flag + or_flag;
+        let both = or_flag + and_flag;
+        for i in 0..4 {
+            let b_high = (mod_p(b[i]) - b_low_bytes[i]) * inv_b;
+            let c_high = (mod_p(c[i]) - c_low_bytes[i]) * inv_b;
+            when is_real {
+                lookup ByteBitwise(result[2 * i], b_low_bytes[i], c_low_bytes[i], either, both);
+                lookup ByteBitwise(result[2 * i + 1], b_high, c_high, either, both);
+            }
+            assert_eq(a[i], result[2 * i] + B * result[2 * i + 1]);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

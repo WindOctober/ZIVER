@@ -1,0 +1,1086 @@
+// misc/others/{air,trace}.rs; operations/{shift_left_operation,shift_right_operation,add,adddouble,mul_operation,is_equal_word,is_zero_word,is_zero}.rs.
+// Misc row; instruction-frame dependency, fetch, register/state and HI memory buses are external.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table LTU(x: field, y: field) { predicate: range_u8(x) && range_u8(y) && range_u8(y - x - 1); }
+public table Msb(out: field, x: field) { predicate: range_u8(x) && int(out) == int(x) / 128; }
+public table ShrCarry(q: field, r: field, x: field, s: field) {
+    predicate: range_u8(x) && (
+        (s == 0 && int(q) == int(x) / 1 && int(r) == int(x) % 1) ||
+        (s == 1 && int(q) == int(x) / 2 && int(r) == int(x) % 2) ||
+        (s == 2 && int(q) == int(x) / 4 && int(r) == int(x) % 4) ||
+        (s == 3 && int(q) == int(x) / 8 && int(r) == int(x) % 8) ||
+        (s == 4 && int(q) == int(x) / 16 && int(r) == int(x) % 16) ||
+        (s == 5 && int(q) == int(x) / 32 && int(r) == int(x) % 32) ||
+        (s == 6 && int(q) == int(x) / 64 && int(r) == int(x) % 64) ||
+        (s == 7 && int(q) == int(x) / 128 && int(r) == int(x) % 128)
+    );
+}
+
+table MiscOthers {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_sext: bool;
+    pub is_ins: bool;
+    pub is_ext: bool;
+    pub is_maddu: bool;
+    pub is_msubu: bool;
+    pub is_madd: bool;
+    pub is_msub: bool;
+    pub is_teq: bool;
+    pub pc: field;
+    pub next_pc: field;
+    pub shard: field;
+    pub clk: field;
+    pub a: [u8; 4];
+    pub prev_a: [u8; 4];
+    pub prev_a_value: [u8; 4];
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub hi: [u8; 4];
+    pub prev_hi: [u8; 4];
+    pub op_a_0: bool;
+    pub is_seb: bool;
+    pub is_seh: bool;
+    wit op_a_value: [field; 4];
+    // EXT, INS, SEXT/TEQ and MADD/MSUB share these Rust union slots and sub-gadget scratch.
+    aux specific: [field; 16];
+    aux mul_b_msb: field;
+    aux mul_c_msb: field;
+    aux mul_b_ext: field;
+    aux mul_c_ext: field;
+    aux mul_carry: [field; 8];
+    aux product: [field; 8];
+    aux ins_add: [field; 4];
+    aux ext_sll_amount_bits: [field; 8];
+    aux ext_sll_bit_selector: [field; 8];
+    aux ext_sll_byte_selector: [field; 4];
+    aux ext_sll_bits: [field; 4];
+    aux ext_sll_multiplier: field;
+    aux ext_sll_carry: [field; 4];
+    aux ext_srl_amount_bits: [field; 8];
+    aux ext_srl_bit_selector: [field; 8];
+    aux ext_srl_byte_selector: [field; 4];
+    aux ext_srl_bits: [field; 8];
+    aux ext_srl_msb: field;
+    aux ext_srl_bytes: [field; 8];
+    aux ext_srl_quotient: [field; 8];
+    aux ext_srl_remainder: [field; 8];
+    aux ins_ror_amount_bits: [field; 8];
+    aux ins_ror_bit_selector: [field; 8];
+    aux ins_ror_byte_selector: [field; 4];
+    aux ins_ror_bits: [field; 8];
+    aux ins_ror_msb: field;
+    aux ins_ror_bytes: [field; 8];
+    aux ins_ror_quotient: [field; 8];
+    aux ins_ror_remainder: [field; 8];
+    aux ins_srl1_amount_bits: [field; 8];
+    aux ins_srl1_bit_selector: [field; 8];
+    aux ins_srl1_byte_selector: [field; 4];
+    aux ins_srl1_bits: [field; 8];
+    aux ins_srl1_msb: field;
+    aux ins_srl1_bytes: [field; 8];
+    aux ins_srl1_quotient: [field; 8];
+    aux ins_srl1_remainder: [field; 8];
+    aux ins_srl_amount_bits: [field; 8];
+    aux ins_srl_bit_selector: [field; 8];
+    aux ins_srl_byte_selector: [field; 4];
+    aux ins_srl_bits: [field; 8];
+    aux ins_srl_msb: field;
+    aux ins_srl_bytes: [field; 8];
+    aux ins_srl_quotient: [field; 8];
+    aux ins_srl_remainder: [field; 8];
+    aux ins_sll_amount_bits: [field; 8];
+    aux ins_sll_bit_selector: [field; 8];
+    aux ins_sll_byte_selector: [field; 4];
+    aux ins_sll_bits: [field; 4];
+    aux ins_sll_multiplier: field;
+    aux ins_sll_carry: [field; 4];
+    aux ins_ror2_amount_bits: [field; 8];
+    aux ins_ror2_bit_selector: [field; 8];
+    aux ins_ror2_byte_selector: [field; 4];
+    aux ins_ror2_bits: [field; 8];
+    aux ins_ror2_msb: field;
+    aux ins_ror2_bytes: [field; 8];
+    aux ins_ror2_quotient: [field; 8];
+    aux ins_ror2_remainder: [field; 8];
+
+    gen {
+        assume(int(is_sext) + int(is_ins) + int(is_ext) + int(is_maddu) + int(is_msubu) + int(is_madd) + int(is_msub) + int(is_teq) == int(is_real));
+        if is_real == 0 {
+            assume(pc == 0 && next_pc == 0);
+            for i in 0..4 { assume(prev_a_value[i] == 0); }
+        }
+        for i in 0..16 { specific[i] = 0; }
+        for i in 0..4 { op_a_value[i] = 0; ins_add[i] = 0; }
+        for i in 0..8 { mul_carry[i] = 0; product[i] = 0; }
+        mul_b_msb = 0;
+        mul_c_msb = 0;
+        mul_b_ext = 0;
+        mul_c_ext = 0;
+        for i in 0..8 { ext_sll_amount_bits[i] = 0; }
+        for i in 0..8 { ext_sll_bit_selector[i] = 0; }
+        for i in 0..4 { ext_sll_byte_selector[i] = 0; }
+        for i in 0..4 { ext_sll_bits[i] = 0; }
+        ext_sll_multiplier = 0;
+        for i in 0..4 { ext_sll_carry[i] = 0; }
+        for i in 0..8 { ext_srl_amount_bits[i] = 0; }
+        for i in 0..8 { ext_srl_bit_selector[i] = 0; }
+        for i in 0..4 { ext_srl_byte_selector[i] = 0; }
+        for i in 0..8 { ext_srl_bits[i] = 0; }
+        ext_srl_msb = 0;
+        for i in 0..8 { ext_srl_bytes[i] = 0; }
+        for i in 0..8 { ext_srl_quotient[i] = 0; }
+        for i in 0..8 { ext_srl_remainder[i] = 0; }
+        for i in 0..8 { ins_ror_amount_bits[i] = 0; }
+        for i in 0..8 { ins_ror_bit_selector[i] = 0; }
+        for i in 0..4 { ins_ror_byte_selector[i] = 0; }
+        for i in 0..8 { ins_ror_bits[i] = 0; }
+        ins_ror_msb = 0;
+        for i in 0..8 { ins_ror_bytes[i] = 0; }
+        for i in 0..8 { ins_ror_quotient[i] = 0; }
+        for i in 0..8 { ins_ror_remainder[i] = 0; }
+        for i in 0..8 { ins_srl1_amount_bits[i] = 0; }
+        for i in 0..8 { ins_srl1_bit_selector[i] = 0; }
+        for i in 0..4 { ins_srl1_byte_selector[i] = 0; }
+        for i in 0..8 { ins_srl1_bits[i] = 0; }
+        ins_srl1_msb = 0;
+        for i in 0..8 { ins_srl1_bytes[i] = 0; }
+        for i in 0..8 { ins_srl1_quotient[i] = 0; }
+        for i in 0..8 { ins_srl1_remainder[i] = 0; }
+        for i in 0..8 { ins_srl_amount_bits[i] = 0; }
+        for i in 0..8 { ins_srl_bit_selector[i] = 0; }
+        for i in 0..4 { ins_srl_byte_selector[i] = 0; }
+        for i in 0..8 { ins_srl_bits[i] = 0; }
+        ins_srl_msb = 0;
+        for i in 0..8 { ins_srl_bytes[i] = 0; }
+        for i in 0..8 { ins_srl_quotient[i] = 0; }
+        for i in 0..8 { ins_srl_remainder[i] = 0; }
+        for i in 0..8 { ins_sll_amount_bits[i] = 0; }
+        for i in 0..8 { ins_sll_bit_selector[i] = 0; }
+        for i in 0..4 { ins_sll_byte_selector[i] = 0; }
+        for i in 0..4 { ins_sll_bits[i] = 0; }
+        ins_sll_multiplier = 0;
+        for i in 0..4 { ins_sll_carry[i] = 0; }
+        for i in 0..8 { ins_ror2_amount_bits[i] = 0; }
+        for i in 0..8 { ins_ror2_bit_selector[i] = 0; }
+        for i in 0..4 { ins_ror2_byte_selector[i] = 0; }
+        for i in 0..8 { ins_ror2_bits[i] = 0; }
+        ins_ror2_msb = 0;
+        for i in 0..8 { ins_ror2_bytes[i] = 0; }
+        for i in 0..8 { ins_ror2_quotient[i] = 0; }
+        for i in 0..8 { ins_ror2_remainder[i] = 0; }
+
+        if is_sext == 1 || is_teq == 1 {
+            let sign_byte: int = int(b[0]);
+            if int(c[0]) + 256*int(c[1]) + 65536*int(c[2]) + 16777216*int(c[3]) > 0 {
+                assume(is_seh == 1 && is_seb == 0);
+                sign_byte = int(b[1]);
+            } else {
+                assume(is_seh == 0 && is_seb == 1);
+            }
+            specific[13] = mod_p(int(is_seb));
+            specific[14] = mod_p(int(is_seh));
+            specific[1] = mod_p(sign_byte);
+            specific[0] = mod_p(sign_byte / 128);
+            if is_teq == 1 {
+                // An executed, non-trapping TEQ must compare unequal operands.
+                assume(a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]);
+                for i in 0..4 {
+                    assume(a[i] == prev_a[i]);
+                    if op_a_0 == 1 { assume(a[i] == 0); }
+                    op_a_value[i] = mod_p(int(a[i]));
+                }
+            } else {
+                assume(int(c[0]) == int(is_seh));
+                let fill: int = 255*(sign_byte / 128);
+                for i in 0..4 {
+                    let expected: int = fill;
+                    if i == 0 || (i == 1 && is_seh == 1) { expected = int(b[i]); }
+                    if op_a_0 == 0 { assume(int(a[i]) == expected); }
+                    op_a_value[i] = mod_p(expected);
+                }
+            }
+            for i in 0..4 {
+                let diff: field = op_a_value[i] - mod_p(int(b[i]));
+                if diff == 0 { specific[3 + 2*i] = 1; specific[2 + 2*i] = 0; } else { specific[3 + 2*i] = 0; specific[2 + 2*i] = inv(diff); }
+            }
+            specific[10] = specific[3]*specific[5];
+            specific[11] = specific[7]*specific[9];
+            specific[12] = specific[10]*specific[11];
+        }
+        let immediate: int = int(c[0]) + 256*int(c[1]);
+        let lsb: int = immediate % 32;
+        let immediate_hi: int = immediate / 32;
+        if is_ext == 1 || is_ins == 1 {
+            assume(c[2] == 0 && c[3] == 0);
+            specific[0] = mod_p(lsb);
+            specific[1] = mod_p(immediate_hi);
+            let width_minus_one: int = immediate_hi;
+            if is_ext == 1 {
+                assume(lsb + immediate_hi < 32);
+            } else {
+                assume(lsb <= immediate_hi && immediate_hi < 32);
+                width_minus_one = immediate_hi - lsb;
+            }
+            // Validate the public result from the bitfield operands, independently
+            // of the shift/rotate witnesses generated below.
+            if op_a_0 == 0 {
+                let position: int = 1;
+                let span: int = 2;
+                let power: int = 1;
+                for i in 0..32 {
+                    if lsb == i { position = power; }
+                    if width_minus_one == i { span = 2*power; }
+                    power = 2*power;
+                }
+                let source: int = int(b[0]) + 256*int(b[1]) + 65536*int(b[2]) + 16777216*int(b[3]);
+                let result: int = source / position % span;
+                if is_ins == 1 {
+                    let dest: int = int(prev_a_value[0]) + 256*int(prev_a_value[1])
+                        + 65536*int(prev_a_value[2]) + 16777216*int(prev_a_value[3]);
+                    let end: int = position*span;
+                    result = dest % position + position*(source % span) + end*(dest / end);
+                }
+                assume(int(a[0]) + 256*int(a[1]) + 65536*int(a[2]) + 16777216*int(a[3]) == result);
+            }
+        }
+        if is_ext == 1 {
+            let ext_sll_shift: int = 31 - lsb - immediate_hi;
+            let ext_sll_div: int = 1;
+            let ext_sll_power: int = 1;
+            for j in 0..8 {
+                ext_sll_amount_bits[j] = mod_p(ext_sll_shift / ext_sll_power % 2);
+                if ext_sll_shift % 8 == j {
+                    ext_sll_bit_selector[j] = 1;
+                    ext_sll_div = ext_sll_power;
+                }
+                ext_sll_power = 2*ext_sll_power;
+            }
+            let ext_sll_off: int = (ext_sll_shift % 32) / 8;
+            for j in 0..4 { if ext_sll_off == j { ext_sll_byte_selector[j] = 1; } }
+            ext_sll_multiplier = mod_p(ext_sll_div);
+            let ext_sll_k: int = 0;
+            for i in 0..4 {
+                let v: int = int(mod_p(int(b[i])))*ext_sll_div + ext_sll_k;
+                ext_sll_bits[i] = mod_p(v % 256);
+                ext_sll_k = v / 256;
+                ext_sll_carry[i] = mod_p(ext_sll_k);
+            }
+            for i in 0..4 {
+                if i < ext_sll_off { specific[i + 2] = 0; } else { specific[i + 2] = ext_sll_bits[i - ext_sll_off]; }
+            }
+
+            let ext_srl_shift: int = 31 - immediate_hi;
+            let ext_srl_div: int = 1;
+            let ext_srl_power: int = 1;
+            for j in 0..8 {
+                ext_srl_amount_bits[j] = mod_p(ext_srl_shift / ext_srl_power % 2);
+                if ext_srl_shift % 8 == j {
+                    ext_srl_bit_selector[j] = 1;
+                    ext_srl_div = ext_srl_power;
+                }
+                ext_srl_power = 2*ext_srl_power;
+            }
+            let ext_srl_off: int = (ext_srl_shift % 32) / 8;
+            for j in 0..4 { if ext_srl_off == j { ext_srl_byte_selector[j] = 1; } }
+            ext_srl_msb = mod_p(int(specific[(3) + 2]) / 128);
+            for i in 0..8 {
+                let j: int = i + ext_srl_off;
+                if j < 4 { ext_srl_bytes[i] = specific[(j) + 2]; }
+                ext_srl_quotient[i] = mod_p(int(ext_srl_bytes[i]) / ext_srl_div);
+                ext_srl_remainder[i] = mod_p(int(ext_srl_bytes[i]) % ext_srl_div);
+            }
+            for i in 0..7 {
+                ext_srl_bits[i] = mod_p((int(ext_srl_quotient[i]) + int(ext_srl_remainder[i + 1])*(256 / ext_srl_div)) % 256);
+            }
+            ext_srl_bits[7] = ext_srl_quotient[7];
+            for i in 0..4 { op_a_value[i] = ext_srl_bits[i]; }
+        }
+        if is_ins == 1 {
+            let ins_ror_shift: int = lsb;
+            let ins_ror_div: int = 1;
+            let ins_ror_power: int = 1;
+            for j in 0..8 {
+                ins_ror_amount_bits[j] = mod_p(ins_ror_shift / ins_ror_power % 2);
+                if ins_ror_shift % 8 == j {
+                    ins_ror_bit_selector[j] = 1;
+                    ins_ror_div = ins_ror_power;
+                }
+                ins_ror_power = 2*ins_ror_power;
+            }
+            let ins_ror_off: int = (ins_ror_shift % 32) / 8;
+            for j in 0..4 { if ins_ror_off == j { ins_ror_byte_selector[j] = 1; } }
+            ins_ror_msb = mod_p(int(mod_p(int(prev_a_value[3]))) / 128);
+            for i in 0..8 {
+                let j: int = i + ins_ror_off;
+                if j < 4 { ins_ror_bytes[i] = mod_p(int(prev_a_value[j])); } else { if j < 8 { ins_ror_bytes[i] = mod_p(int(prev_a_value[j - 4])); } }
+                ins_ror_quotient[i] = mod_p(int(ins_ror_bytes[i]) / ins_ror_div);
+                ins_ror_remainder[i] = mod_p(int(ins_ror_bytes[i]) % ins_ror_div);
+            }
+            for i in 0..7 {
+                ins_ror_bits[i] = mod_p((int(ins_ror_quotient[i]) + int(ins_ror_remainder[i + 1])*(256 / ins_ror_div)) % 256);
+            }
+            ins_ror_bits[7] = ins_ror_quotient[7];
+
+            let ins_srl1_shift: int = 1;
+            let ins_srl1_div: int = 1;
+            let ins_srl1_power: int = 1;
+            for j in 0..8 {
+                ins_srl1_amount_bits[j] = mod_p(ins_srl1_shift / ins_srl1_power % 2);
+                if ins_srl1_shift % 8 == j {
+                    ins_srl1_bit_selector[j] = 1;
+                    ins_srl1_div = ins_srl1_power;
+                }
+                ins_srl1_power = 2*ins_srl1_power;
+            }
+            let ins_srl1_off: int = (ins_srl1_shift % 32) / 8;
+            for j in 0..4 { if ins_srl1_off == j { ins_srl1_byte_selector[j] = 1; } }
+            ins_srl1_msb = mod_p(int(ins_ror_bits[3]) / 128);
+            for i in 0..8 {
+                let j: int = i + ins_srl1_off;
+                if j < 4 { ins_srl1_bytes[i] = ins_ror_bits[j]; }
+                ins_srl1_quotient[i] = mod_p(int(ins_srl1_bytes[i]) / ins_srl1_div);
+                ins_srl1_remainder[i] = mod_p(int(ins_srl1_bytes[i]) % ins_srl1_div);
+            }
+            for i in 0..7 {
+                ins_srl1_bits[i] = mod_p((int(ins_srl1_quotient[i]) + int(ins_srl1_remainder[i + 1])*(256 / ins_srl1_div)) % 256);
+            }
+            ins_srl1_bits[7] = ins_srl1_quotient[7];
+
+            let ins_srl_shift: int = immediate_hi - lsb;
+            let ins_srl_div: int = 1;
+            let ins_srl_power: int = 1;
+            for j in 0..8 {
+                ins_srl_amount_bits[j] = mod_p(ins_srl_shift / ins_srl_power % 2);
+                if ins_srl_shift % 8 == j {
+                    ins_srl_bit_selector[j] = 1;
+                    ins_srl_div = ins_srl_power;
+                }
+                ins_srl_power = 2*ins_srl_power;
+            }
+            let ins_srl_off: int = (ins_srl_shift % 32) / 8;
+            for j in 0..4 { if ins_srl_off == j { ins_srl_byte_selector[j] = 1; } }
+            ins_srl_msb = mod_p(int(ins_srl1_bits[3]) / 128);
+            for i in 0..8 {
+                let j: int = i + ins_srl_off;
+                if j < 4 { ins_srl_bytes[i] = ins_srl1_bits[j]; }
+                ins_srl_quotient[i] = mod_p(int(ins_srl_bytes[i]) / ins_srl_div);
+                ins_srl_remainder[i] = mod_p(int(ins_srl_bytes[i]) % ins_srl_div);
+            }
+            for i in 0..7 {
+                ins_srl_bits[i] = mod_p((int(ins_srl_quotient[i]) + int(ins_srl_remainder[i + 1])*(256 / ins_srl_div)) % 256);
+            }
+            ins_srl_bits[7] = ins_srl_quotient[7];
+
+            let ins_sll_shift: int = 31 - immediate_hi + lsb;
+            let ins_sll_div: int = 1;
+            let ins_sll_power: int = 1;
+            for j in 0..8 {
+                ins_sll_amount_bits[j] = mod_p(ins_sll_shift / ins_sll_power % 2);
+                if ins_sll_shift % 8 == j {
+                    ins_sll_bit_selector[j] = 1;
+                    ins_sll_div = ins_sll_power;
+                }
+                ins_sll_power = 2*ins_sll_power;
+            }
+            let ins_sll_off: int = (ins_sll_shift % 32) / 8;
+            for j in 0..4 { if ins_sll_off == j { ins_sll_byte_selector[j] = 1; } }
+            ins_sll_multiplier = mod_p(ins_sll_div);
+            let ins_sll_k: int = 0;
+            for i in 0..4 {
+                let v: int = int(mod_p(int(b[i])))*ins_sll_div + ins_sll_k;
+                ins_sll_bits[i] = mod_p(v % 256);
+                ins_sll_k = v / 256;
+                ins_sll_carry[i] = mod_p(ins_sll_k);
+            }
+            for i in 0..4 {
+                if i < ins_sll_off { specific[i + 2] = 0; } else { specific[i + 2] = ins_sll_bits[i - ins_sll_off]; }
+            }
+            let ins_k: int = 0;
+            for i in 0..4 {
+                let v: int = int(ins_srl_bits[i]) + int(specific[i + 2]) + ins_k;
+                ins_add[i] = mod_p(v % 256);
+                ins_k = v / 256;
+            }
+            let ins_ror2_shift: int = 31 - immediate_hi;
+            let ins_ror2_div: int = 1;
+            let ins_ror2_power: int = 1;
+            for j in 0..8 {
+                ins_ror2_amount_bits[j] = mod_p(ins_ror2_shift / ins_ror2_power % 2);
+                if ins_ror2_shift % 8 == j {
+                    ins_ror2_bit_selector[j] = 1;
+                    ins_ror2_div = ins_ror2_power;
+                }
+                ins_ror2_power = 2*ins_ror2_power;
+            }
+            let ins_ror2_off: int = (ins_ror2_shift % 32) / 8;
+            for j in 0..4 { if ins_ror2_off == j { ins_ror2_byte_selector[j] = 1; } }
+            ins_ror2_msb = mod_p(int(ins_add[3]) / 128);
+            for i in 0..8 {
+                let j: int = i + ins_ror2_off;
+                if j < 4 { ins_ror2_bytes[i] = ins_add[j]; } else { if j < 8 { ins_ror2_bytes[i] = ins_add[j - 4]; } }
+                ins_ror2_quotient[i] = mod_p(int(ins_ror2_bytes[i]) / ins_ror2_div);
+                ins_ror2_remainder[i] = mod_p(int(ins_ror2_bytes[i]) % ins_ror2_div);
+            }
+            for i in 0..7 {
+                ins_ror2_bits[i] = mod_p((int(ins_ror2_quotient[i]) + int(ins_ror2_remainder[i + 1])*(256 / ins_ror2_div)) % 256);
+            }
+            ins_ror2_bits[7] = ins_ror2_quotient[7];
+            for i in 0..4 { op_a_value[i] = ins_ror2_bits[i]; }
+        }
+
+        if is_madd == 1 || is_maddu == 1 || is_msub == 1 || is_msubu == 1 {
+            let signed: int = int(is_madd) + int(is_msub);
+            let adding: int = int(is_madd) + int(is_maddu);
+            let subtracting: int = int(is_msub) + int(is_msubu);
+            let b_msb: int = int(b[3]) / 128;
+            let c_msb: int = int(c[3]) / 128;
+            let b_extension: int = signed*b_msb;
+            let c_extension: int = signed*c_msb;
+            mul_b_msb = mod_p(b_msb);
+            mul_c_msb = mod_p(c_msb);
+            mul_b_ext = mod_p(b_extension);
+            mul_c_ext = mod_p(c_extension);
+            let product_lo: [int; 4] = b;
+            let product_hi: [int; 4] = c;
+            let k: int = 0;
+            for i in 0..8 {
+                let v: int = k;
+                for j in 0..8 {
+                    if j <= i {
+                        let x: int = 255*b_extension;
+                        let y: int = 255*c_extension;
+                        if j < 4 { x = int(b[j]); }
+                        if i - j < 4 { y = int(c[i - j]); }
+                        v = v + x*y;
+                    }
+                }
+                product[i] = mod_p(v % 256);
+                if i < 4 { product_lo[i] = v % 256; } else { product_hi[i-4] = v % 256; }
+                k = v / 256;
+                mul_carry[i] = mod_p(k);
+            }
+            let acc: int = 0;
+            for i in 0..4 {
+                let v: int = int(prev_a_value[i]) + (adding - subtracting)*product_lo[i] + acc;
+                if op_a_0 == 0 { assume(int(a[i]) == v % 256); }
+                op_a_value[i] = mod_p(v % 256);
+                acc = v / 256;
+            }
+            for i in 0..4 {
+                let v: int = int(prev_hi[i]) + (adding - subtracting)*product_hi[i] + acc;
+                assume(int(hi[i]) == v % 256);
+                acc = v / 256;
+            }
+            for i in 0..4 {
+                specific[i + 8] = mod_p(adding*int(prev_hi[i]) + subtracting*int(hi[i]));
+                specific[i + 12] = mod_p(adding*int(prev_a_value[i]) + subtracting*int(op_a_value[i]));
+            }
+            let add_k: int = 0;
+            for i in 0..8 {
+                let src: int = 0;
+                if i < 4 { src = int(specific[i + 12]); } else { src = int(specific[i + 4]); }
+                let v: int = src + int(product[i]) + add_k;
+                specific[i] = mod_p(v % 256);
+                add_k = v / 256;
+            }
+        }
+        for i in 0..4 {
+            if is_sext == 1 || is_ext == 1 || is_teq == 1 { assume(prev_a_value[i] == 0); }
+            if is_ins == 1 || is_madd == 1 || is_maddu == 1 || is_msub == 1 || is_msubu == 1 {
+                assume(prev_a_value[i] == prev_a[i]);
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_sext);
+        assert_bool(is_ins);
+        assert_bool(is_ext);
+        assert_bool(is_maddu);
+        assert_bool(is_msubu);
+        assert_bool(is_madd);
+        assert_bool(is_msub);
+        assert_bool(is_teq);
+        assert_eq(mod_p(int(is_sext)) + mod_p(int(is_ins)) + mod_p(int(is_ext)) + mod_p(int(is_maddu)) + mod_p(int(is_msubu)) + mod_p(int(is_madd)) + mod_p(int(is_msub)) + mod_p(int(is_teq)), is_real);
+        let mul_signed: field = mod_p(int(is_madd)) + mod_p(int(is_msub));
+        let mul_unsigned: field = mod_p(int(is_maddu)) + mod_p(int(is_msubu));
+        let mac: field = mul_signed + mul_unsigned;
+        let adding: field = mod_p(int(is_madd)) + mod_p(int(is_maddu));
+        let subtracting: field = mod_p(int(is_msub)) + mod_p(int(is_msubu));
+        for i in 0..4 {
+            when is_teq { assert_eq(mod_p(int(a[i])), mod_p(int(prev_a[i]))); }
+            when mac + mod_p(int(is_ins)) { assert_eq(mod_p(int(prev_a_value[i])), mod_p(int(prev_a[i]))); }
+            when mod_p(int(is_real))*(1 - mod_p(int(op_a_0))) { assert_eq(op_a_value[i], mod_p(int(a[i]))); }
+            when mod_p(int(is_teq))*mod_p(int(op_a_0)) { assert_zero(op_a_value[i]); }
+            when mod_p(int(is_sext)) + mod_p(int(is_ext)) + mod_p(int(is_teq)) { assert_zero(mod_p(int(prev_a_value[i]))); }
+        }
+        when mod_p(int(is_ins)) + mod_p(int(is_ext)) { assert_zero(mod_p(int(c[2]))); assert_zero(mod_p(int(c[3]))); }
+
+        when is_sext {
+            lookup Msb(specific[0], specific[1]);
+            assert_bool(mod_p(int(c[0])));
+            assert_eq(specific[13], mod_p(int(is_seb)));
+            assert_eq(specific[14], mod_p(int(is_seh)));
+            assert_bool(specific[13]);
+            assert_bool(specific[14]);
+            assert_eq(specific[13] + specific[14], 1);
+            when specific[13] {
+                assert_zero(mod_p(int(c[0])));
+                assert_eq(mod_p(int(b[0])), specific[1]);
+                assert_eq(op_a_value[1], 255*specific[0]);
+            }
+            when specific[14] {
+                assert_eq(mod_p(int(c[0])), 1);
+                assert_eq(mod_p(int(b[1])), specific[1]);
+                assert_eq(op_a_value[1], mod_p(int(b[1])));
+            }
+            assert_eq(op_a_value[0], mod_p(int(b[0])));
+            assert_eq(op_a_value[2], 255*specific[0]);
+            assert_eq(op_a_value[3], 255*specific[0]);
+        }
+        for i in 0..4 {
+            let diff: field = op_a_value[i] - mod_p(int(b[i]));
+            when is_teq {
+                assert_eq(specific[3 + 2*i], 1 - (diff)*specific[2 + 2*i]);
+                assert_bool(specific[3 + 2*i]);
+                when specific[3 + 2*i] { assert_zero(diff); }
+            }
+        }
+        when is_teq {
+            assert_bool(specific[10]);
+            assert_bool(specific[11]);
+            assert_bool(specific[12]);
+            assert_eq(specific[10], specific[3]*specific[5]);
+            assert_eq(specific[11], specific[7]*specific[9]);
+            assert_eq(specific[12], specific[10]*specific[11]);
+            assert_zero(specific[12]);
+        }
+
+        when mac {
+            lookup Msb(mul_b_msb, mod_p(int(b[3])));
+            lookup Msb(mul_c_msb, mod_p(int(c[3])));
+        }
+        assert_eq(mul_b_ext, mul_signed*mul_b_msb);
+        assert_eq(mul_c_ext, mul_signed*mul_c_msb);
+        when mul_b_ext { assert_eq(mul_b_msb, 1); }
+        when mul_c_ext { assert_eq(mul_c_msb, 1); }
+        assert_bool(mul_b_msb);
+        assert_bool(mul_c_msb);
+        assert_bool(mul_b_ext);
+        assert_bool(mul_c_ext);
+        when mac { assert_eq(product[0] + 256*mul_carry[0], mod_p(int(b[0]))*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[1] - mul_carry[0] + 256*mul_carry[1], mod_p(int(b[0]))*mod_p(int(c[1])) + mod_p(int(b[1]))*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[2] - mul_carry[1] + 256*mul_carry[2], mod_p(int(b[0]))*mod_p(int(c[2])) + mod_p(int(b[1]))*mod_p(int(c[1])) + mod_p(int(b[2]))*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[3] - mul_carry[2] + 256*mul_carry[3], mod_p(int(b[0]))*mod_p(int(c[3])) + mod_p(int(b[1]))*mod_p(int(c[2])) + mod_p(int(b[2]))*mod_p(int(c[1])) + mod_p(int(b[3]))*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[4] - mul_carry[3] + 256*mul_carry[4], mod_p(int(b[0]))*(255*mul_c_ext) + mod_p(int(b[1]))*mod_p(int(c[3])) + mod_p(int(b[2]))*mod_p(int(c[2])) + mod_p(int(b[3]))*mod_p(int(c[1])) + (255*mul_b_ext)*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[5] - mul_carry[4] + 256*mul_carry[5], mod_p(int(b[0]))*(255*mul_c_ext) + mod_p(int(b[1]))*(255*mul_c_ext) + mod_p(int(b[2]))*mod_p(int(c[3])) + mod_p(int(b[3]))*mod_p(int(c[2])) + (255*mul_b_ext)*mod_p(int(c[1])) + (255*mul_b_ext)*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[6] - mul_carry[5] + 256*mul_carry[6], mod_p(int(b[0]))*(255*mul_c_ext) + mod_p(int(b[1]))*(255*mul_c_ext) + mod_p(int(b[2]))*(255*mul_c_ext) + mod_p(int(b[3]))*mod_p(int(c[3])) + (255*mul_b_ext)*mod_p(int(c[2])) + (255*mul_b_ext)*mod_p(int(c[1])) + (255*mul_b_ext)*mod_p(int(c[0]))); }
+        when mac { assert_eq(product[7] - mul_carry[6] + 256*mul_carry[7], mod_p(int(b[0]))*(255*mul_c_ext) + mod_p(int(b[1]))*(255*mul_c_ext) + mod_p(int(b[2]))*(255*mul_c_ext) + mod_p(int(b[3]))*(255*mul_c_ext) + (255*mul_b_ext)*mod_p(int(c[3])) + (255*mul_b_ext)*mod_p(int(c[2])) + (255*mul_b_ext)*mod_p(int(c[1])) + (255*mul_b_ext)*mod_p(int(c[0]))); }
+        let mac_carry: field = 0;
+        for i in 0..4 {
+            when mac {
+                assert_eq(specific[i+8], mod_p(int(prev_hi[i]))*adding + mod_p(int(hi[i]))*subtracting);
+                assert_eq(specific[i+12], mod_p(int(prev_a_value[i]))*adding + op_a_value[i]*subtracting);
+            }
+            when adding {
+                assert_eq(op_a_value[i], specific[i]);
+                assert_eq(mod_p(int(hi[i])), specific[i + 4]);
+            }
+            when subtracting {
+                assert_eq(mod_p(int(prev_a_value[i])), specific[i]);
+                assert_eq(mod_p(int(prev_hi[i])), specific[i + 4]);
+            }
+            mac_carry = (product[i] + specific[i+12] - specific[i] + mac_carry)*2122383361;
+            when mac { assert_bool(mac_carry); lookup U8(specific[i+12]); }
+        }
+        for i in 4..8 {
+            mac_carry = (product[i] + specific[i+4] - specific[i] + mac_carry)*2122383361;
+            when mac { assert_bool(mac_carry); lookup U8(specific[i+4]); }
+        }
+        when mac {
+            assert_bool(mac);
+            for i in 0..8 { lookup U8(product[i]); lookup U8(specific[i]); lookup U16(mul_carry[i]); }
+        }
+
+        when is_ext {
+            assert_eq(mod_p(int(c[0])) + 256*mod_p(int(c[1])) + 65536*mod_p(int(c[2])) + 16777216*mod_p(int(c[3])), specific[0] + 32*specific[1]);
+            lookup U8(specific[0]);
+            lookup U8(specific[1]);
+            lookup LTU(specific[0] + specific[1], 32);
+            for i in 0..4 { assert_eq(op_a_value[i], ext_srl_bits[i]); }
+        }
+        when is_ins {
+            assert_eq(mod_p(int(c[0])) + 256*mod_p(int(c[1])) + 65536*mod_p(int(c[2])) + 16777216*mod_p(int(c[3])), specific[0] + 32*specific[1]);
+            lookup U8(specific[0]);
+            lookup U8(specific[1]);
+            lookup LTU(specific[0], specific[1] + 1);
+            lookup LTU(specific[1], 32);
+            for i in 0..4 { assert_eq(op_a_value[i], ins_ror2_bits[i]); }
+        }
+        let carry: field = 0;
+        for i in 0..4 {
+            carry = (ins_srl_bits[i] + specific[i+2] - ins_add[i] + carry)*2122383361;
+            when is_ins {
+                assert_bool(carry);
+                lookup U8(ins_srl_bits[i]);
+                lookup U8(specific[i+2]);
+                lookup U8(ins_add[i]);
+            }
+        }
+
+        when is_ext {
+            assert_eq(1*ext_sll_amount_bits[0] + 2*ext_sll_amount_bits[1] + 4*ext_sll_amount_bits[2] + 8*ext_sll_amount_bits[3] + 16*ext_sll_amount_bits[4] + 32*ext_sll_amount_bits[5] + 64*ext_sll_amount_bits[6] + 128*ext_sll_amount_bits[7], 31 - specific[0] - specific[1]);
+            assert_eq(1*ext_sll_bit_selector[0] + 1*ext_sll_bit_selector[1] + 1*ext_sll_bit_selector[2] + 1*ext_sll_bit_selector[3] + 1*ext_sll_bit_selector[4] + 1*ext_sll_bit_selector[5] + 1*ext_sll_bit_selector[6] + 1*ext_sll_bit_selector[7], 1);
+            assert_eq(1*ext_sll_byte_selector[0] + 1*ext_sll_byte_selector[1] + 1*ext_sll_byte_selector[2] + 1*ext_sll_byte_selector[3], 1);
+        }
+        let ext_sll_n_bits: field = 1*ext_sll_amount_bits[0] + 2*ext_sll_amount_bits[1] + 4*ext_sll_amount_bits[2];
+        let ext_sll_n_bytes: field = ext_sll_amount_bits[3] + 2*ext_sll_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ext_sll_amount_bits[j]);
+            assert_bool(ext_sll_bit_selector[j]);
+            when ext_sll_bit_selector[j] { assert_eq(ext_sll_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ext_sll_byte_selector[j]);
+            when ext_sll_byte_selector[j] { assert_eq(ext_sll_n_bytes, mod_p(j)); }
+        }
+        when ext_sll_bit_selector[0] { assert_eq(ext_sll_multiplier, 1); }
+        when ext_sll_bit_selector[1] { assert_eq(ext_sll_multiplier, 2); }
+        when ext_sll_bit_selector[2] { assert_eq(ext_sll_multiplier, 4); }
+        when ext_sll_bit_selector[3] { assert_eq(ext_sll_multiplier, 8); }
+        when ext_sll_bit_selector[4] { assert_eq(ext_sll_multiplier, 16); }
+        when ext_sll_bit_selector[5] { assert_eq(ext_sll_multiplier, 32); }
+        when ext_sll_bit_selector[6] { assert_eq(ext_sll_multiplier, 64); }
+        when ext_sll_bit_selector[7] { assert_eq(ext_sll_multiplier, 128); }
+        assert_eq(ext_sll_bits[0], mod_p(int(b[0]))*ext_sll_multiplier - 256*ext_sll_carry[0]);
+        for i in 1..4 {
+            assert_eq(ext_sll_bits[i], mod_p(int(b[i]))*ext_sll_multiplier - 256*ext_sll_carry[i] + ext_sll_carry[i - 1]);
+        }
+        when is_ext {
+            for i in 0..4 { lookup U8(ext_sll_bits[i]); lookup U8(ext_sll_carry[i]); }
+        }
+        when ext_sll_byte_selector[0] {
+            assert_eq(specific[2], ext_sll_bits[0]);
+            assert_eq(specific[3], ext_sll_bits[1]);
+            assert_eq(specific[4], ext_sll_bits[2]);
+            assert_eq(specific[5], ext_sll_bits[3]);
+        }
+        when ext_sll_byte_selector[1] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], ext_sll_bits[0]);
+            assert_eq(specific[4], ext_sll_bits[1]);
+            assert_eq(specific[5], ext_sll_bits[2]);
+        }
+        when ext_sll_byte_selector[2] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], 0);
+            assert_eq(specific[4], ext_sll_bits[0]);
+            assert_eq(specific[5], ext_sll_bits[1]);
+        }
+        when ext_sll_byte_selector[3] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], 0);
+            assert_eq(specific[4], 0);
+            assert_eq(specific[5], ext_sll_bits[0]);
+        }
+
+        when is_ext {
+            assert_eq(1*ext_srl_amount_bits[0] + 2*ext_srl_amount_bits[1] + 4*ext_srl_amount_bits[2] + 8*ext_srl_amount_bits[3] + 16*ext_srl_amount_bits[4] + 32*ext_srl_amount_bits[5] + 64*ext_srl_amount_bits[6] + 128*ext_srl_amount_bits[7], 31 - specific[1]);
+            assert_eq(1*ext_srl_bit_selector[0] + 1*ext_srl_bit_selector[1] + 1*ext_srl_bit_selector[2] + 1*ext_srl_bit_selector[3] + 1*ext_srl_bit_selector[4] + 1*ext_srl_bit_selector[5] + 1*ext_srl_bit_selector[6] + 1*ext_srl_bit_selector[7], 1);
+            assert_eq(1*ext_srl_byte_selector[0] + 1*ext_srl_byte_selector[1] + 1*ext_srl_byte_selector[2] + 1*ext_srl_byte_selector[3], 1);
+        }
+        let ext_srl_n_bits: field = 1*ext_srl_amount_bits[0] + 2*ext_srl_amount_bits[1] + 4*ext_srl_amount_bits[2];
+        let ext_srl_n_bytes: field = ext_srl_amount_bits[3] + 2*ext_srl_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ext_srl_amount_bits[j]);
+            assert_bool(ext_srl_bit_selector[j]);
+            when ext_srl_bit_selector[j] { assert_eq(ext_srl_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ext_srl_byte_selector[j]);
+            when ext_srl_byte_selector[j] { assert_eq(ext_srl_n_bytes, mod_p(j)); }
+        }
+        assert_bool(ext_srl_msb);
+        when is_ext {
+            lookup Msb(ext_srl_msb, specific[(3) + 2]);
+            for i in 0..8 {
+                lookup ShrCarry(ext_srl_quotient[i], ext_srl_remainder[i], ext_srl_bytes[i], ext_srl_n_bits);
+                lookup U8(ext_srl_bytes[i]);
+                lookup U8(ext_srl_bits[i]);
+                lookup U8(ext_srl_quotient[i]);
+                lookup U8(ext_srl_remainder[i]);
+            }
+        }
+        let ext_srl_carry_multiplier: field = 256*ext_srl_bit_selector[0] + 128*ext_srl_bit_selector[1] + 64*ext_srl_bit_selector[2] + 32*ext_srl_bit_selector[3] + 16*ext_srl_bit_selector[4] + 8*ext_srl_bit_selector[5] + 4*ext_srl_bit_selector[6] + 2*ext_srl_bit_selector[7];
+        for i in 0..7 {
+            assert_eq(ext_srl_bits[i], ext_srl_quotient[i] + ext_srl_remainder[i + 1]*ext_srl_carry_multiplier);
+        }
+        assert_eq(ext_srl_bits[7], ext_srl_quotient[7]);
+        when ext_srl_byte_selector[0] {
+            assert_eq(ext_srl_bytes[0], specific[(0) + 2]);
+            assert_eq(ext_srl_bytes[1], specific[(1) + 2]);
+            assert_eq(ext_srl_bytes[2], specific[(2) + 2]);
+            assert_eq(ext_srl_bytes[3], specific[(3) + 2]);
+            assert_eq(ext_srl_bytes[4], 0);
+            assert_eq(ext_srl_bytes[5], 0);
+            assert_eq(ext_srl_bytes[6], 0);
+            assert_eq(ext_srl_bytes[7], 0);
+        }
+        when ext_srl_byte_selector[1] {
+            assert_eq(ext_srl_bytes[0], specific[(1) + 2]);
+            assert_eq(ext_srl_bytes[1], specific[(2) + 2]);
+            assert_eq(ext_srl_bytes[2], specific[(3) + 2]);
+            assert_eq(ext_srl_bytes[3], 0);
+            assert_eq(ext_srl_bytes[4], 0);
+            assert_eq(ext_srl_bytes[5], 0);
+            assert_eq(ext_srl_bytes[6], 0);
+        }
+        when ext_srl_byte_selector[2] {
+            assert_eq(ext_srl_bytes[0], specific[(2) + 2]);
+            assert_eq(ext_srl_bytes[1], specific[(3) + 2]);
+            assert_eq(ext_srl_bytes[2], 0);
+            assert_eq(ext_srl_bytes[3], 0);
+            assert_eq(ext_srl_bytes[4], 0);
+            assert_eq(ext_srl_bytes[5], 0);
+        }
+        when ext_srl_byte_selector[3] {
+            assert_eq(ext_srl_bytes[0], specific[(3) + 2]);
+            assert_eq(ext_srl_bytes[1], 0);
+            assert_eq(ext_srl_bytes[2], 0);
+            assert_eq(ext_srl_bytes[3], 0);
+            assert_eq(ext_srl_bytes[4], 0);
+        }
+
+        when is_ins {
+            assert_eq(1*ins_ror_amount_bits[0] + 2*ins_ror_amount_bits[1] + 4*ins_ror_amount_bits[2] + 8*ins_ror_amount_bits[3] + 16*ins_ror_amount_bits[4] + 32*ins_ror_amount_bits[5] + 64*ins_ror_amount_bits[6] + 128*ins_ror_amount_bits[7], specific[0]);
+            assert_eq(1*ins_ror_bit_selector[0] + 1*ins_ror_bit_selector[1] + 1*ins_ror_bit_selector[2] + 1*ins_ror_bit_selector[3] + 1*ins_ror_bit_selector[4] + 1*ins_ror_bit_selector[5] + 1*ins_ror_bit_selector[6] + 1*ins_ror_bit_selector[7], 1);
+            assert_eq(1*ins_ror_byte_selector[0] + 1*ins_ror_byte_selector[1] + 1*ins_ror_byte_selector[2] + 1*ins_ror_byte_selector[3], 1);
+        }
+        let ins_ror_n_bits: field = 1*ins_ror_amount_bits[0] + 2*ins_ror_amount_bits[1] + 4*ins_ror_amount_bits[2];
+        let ins_ror_n_bytes: field = ins_ror_amount_bits[3] + 2*ins_ror_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ins_ror_amount_bits[j]);
+            assert_bool(ins_ror_bit_selector[j]);
+            when ins_ror_bit_selector[j] { assert_eq(ins_ror_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ins_ror_byte_selector[j]);
+            when ins_ror_byte_selector[j] { assert_eq(ins_ror_n_bytes, mod_p(j)); }
+        }
+        assert_bool(ins_ror_msb);
+        when is_ins {
+            lookup Msb(ins_ror_msb, mod_p(int(prev_a_value[3])));
+            for i in 0..8 {
+                lookup ShrCarry(ins_ror_quotient[i], ins_ror_remainder[i], ins_ror_bytes[i], ins_ror_n_bits);
+                lookup U8(ins_ror_bytes[i]);
+                lookup U8(ins_ror_bits[i]);
+                lookup U8(ins_ror_quotient[i]);
+                lookup U8(ins_ror_remainder[i]);
+            }
+        }
+        let ins_ror_carry_multiplier: field = 256*ins_ror_bit_selector[0] + 128*ins_ror_bit_selector[1] + 64*ins_ror_bit_selector[2] + 32*ins_ror_bit_selector[3] + 16*ins_ror_bit_selector[4] + 8*ins_ror_bit_selector[5] + 4*ins_ror_bit_selector[6] + 2*ins_ror_bit_selector[7];
+        for i in 0..7 {
+            assert_eq(ins_ror_bits[i], ins_ror_quotient[i] + ins_ror_remainder[i + 1]*ins_ror_carry_multiplier);
+        }
+        assert_eq(ins_ror_bits[7], ins_ror_quotient[7]);
+        when ins_ror_byte_selector[0] {
+            assert_eq(ins_ror_bytes[0], mod_p(int(prev_a_value[0])));
+            assert_eq(ins_ror_bytes[1], mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[2], mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[3], mod_p(int(prev_a_value[3])));
+            assert_eq(ins_ror_bytes[4], mod_p(int(is_ins))*mod_p(int(prev_a_value[0])));
+            assert_eq(ins_ror_bytes[5], mod_p(int(is_ins))*mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[6], mod_p(int(is_ins))*mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[7], mod_p(int(is_ins))*mod_p(int(prev_a_value[3])));
+        }
+        when ins_ror_byte_selector[1] {
+            assert_eq(ins_ror_bytes[0], mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[1], mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[2], mod_p(int(prev_a_value[3])));
+            assert_eq(ins_ror_bytes[3], mod_p(int(is_ins))*mod_p(int(prev_a_value[0])));
+            assert_eq(ins_ror_bytes[4], mod_p(int(is_ins))*mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[5], mod_p(int(is_ins))*mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[6], mod_p(int(is_ins))*mod_p(int(prev_a_value[3])));
+        }
+        when ins_ror_byte_selector[2] {
+            assert_eq(ins_ror_bytes[0], mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[1], mod_p(int(prev_a_value[3])));
+            assert_eq(ins_ror_bytes[2], mod_p(int(is_ins))*mod_p(int(prev_a_value[0])));
+            assert_eq(ins_ror_bytes[3], mod_p(int(is_ins))*mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[4], mod_p(int(is_ins))*mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[5], mod_p(int(is_ins))*mod_p(int(prev_a_value[3])));
+        }
+        when ins_ror_byte_selector[3] {
+            assert_eq(ins_ror_bytes[0], mod_p(int(prev_a_value[3])));
+            assert_eq(ins_ror_bytes[1], mod_p(int(is_ins))*mod_p(int(prev_a_value[0])));
+            assert_eq(ins_ror_bytes[2], mod_p(int(is_ins))*mod_p(int(prev_a_value[1])));
+            assert_eq(ins_ror_bytes[3], mod_p(int(is_ins))*mod_p(int(prev_a_value[2])));
+            assert_eq(ins_ror_bytes[4], mod_p(int(is_ins))*mod_p(int(prev_a_value[3])));
+        }
+
+        when is_ins {
+            assert_eq(1*ins_srl1_amount_bits[0] + 2*ins_srl1_amount_bits[1] + 4*ins_srl1_amount_bits[2] + 8*ins_srl1_amount_bits[3] + 16*ins_srl1_amount_bits[4] + 32*ins_srl1_amount_bits[5] + 64*ins_srl1_amount_bits[6] + 128*ins_srl1_amount_bits[7], 1);
+            assert_eq(1*ins_srl1_bit_selector[0] + 1*ins_srl1_bit_selector[1] + 1*ins_srl1_bit_selector[2] + 1*ins_srl1_bit_selector[3] + 1*ins_srl1_bit_selector[4] + 1*ins_srl1_bit_selector[5] + 1*ins_srl1_bit_selector[6] + 1*ins_srl1_bit_selector[7], 1);
+            assert_eq(1*ins_srl1_byte_selector[0] + 1*ins_srl1_byte_selector[1] + 1*ins_srl1_byte_selector[2] + 1*ins_srl1_byte_selector[3], 1);
+        }
+        let ins_srl1_n_bits: field = 1*ins_srl1_amount_bits[0] + 2*ins_srl1_amount_bits[1] + 4*ins_srl1_amount_bits[2];
+        let ins_srl1_n_bytes: field = ins_srl1_amount_bits[3] + 2*ins_srl1_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ins_srl1_amount_bits[j]);
+            assert_bool(ins_srl1_bit_selector[j]);
+            when ins_srl1_bit_selector[j] { assert_eq(ins_srl1_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ins_srl1_byte_selector[j]);
+            when ins_srl1_byte_selector[j] { assert_eq(ins_srl1_n_bytes, mod_p(j)); }
+        }
+        assert_bool(ins_srl1_msb);
+        when is_ins {
+            lookup Msb(ins_srl1_msb, ins_ror_bits[3]);
+            for i in 0..8 {
+                lookup ShrCarry(ins_srl1_quotient[i], ins_srl1_remainder[i], ins_srl1_bytes[i], ins_srl1_n_bits);
+                lookup U8(ins_srl1_bytes[i]);
+                lookup U8(ins_srl1_bits[i]);
+                lookup U8(ins_srl1_quotient[i]);
+                lookup U8(ins_srl1_remainder[i]);
+            }
+        }
+        let ins_srl1_carry_multiplier: field = 256*ins_srl1_bit_selector[0] + 128*ins_srl1_bit_selector[1] + 64*ins_srl1_bit_selector[2] + 32*ins_srl1_bit_selector[3] + 16*ins_srl1_bit_selector[4] + 8*ins_srl1_bit_selector[5] + 4*ins_srl1_bit_selector[6] + 2*ins_srl1_bit_selector[7];
+        for i in 0..7 {
+            assert_eq(ins_srl1_bits[i], ins_srl1_quotient[i] + ins_srl1_remainder[i + 1]*ins_srl1_carry_multiplier);
+        }
+        assert_eq(ins_srl1_bits[7], ins_srl1_quotient[7]);
+        when ins_srl1_byte_selector[0] {
+            assert_eq(ins_srl1_bytes[0], ins_ror_bits[0]);
+            assert_eq(ins_srl1_bytes[1], ins_ror_bits[1]);
+            assert_eq(ins_srl1_bytes[2], ins_ror_bits[2]);
+            assert_eq(ins_srl1_bytes[3], ins_ror_bits[3]);
+            assert_eq(ins_srl1_bytes[4], 0);
+            assert_eq(ins_srl1_bytes[5], 0);
+            assert_eq(ins_srl1_bytes[6], 0);
+            assert_eq(ins_srl1_bytes[7], 0);
+        }
+        when ins_srl1_byte_selector[1] {
+            assert_eq(ins_srl1_bytes[0], ins_ror_bits[1]);
+            assert_eq(ins_srl1_bytes[1], ins_ror_bits[2]);
+            assert_eq(ins_srl1_bytes[2], ins_ror_bits[3]);
+            assert_eq(ins_srl1_bytes[3], 0);
+            assert_eq(ins_srl1_bytes[4], 0);
+            assert_eq(ins_srl1_bytes[5], 0);
+            assert_eq(ins_srl1_bytes[6], 0);
+        }
+        when ins_srl1_byte_selector[2] {
+            assert_eq(ins_srl1_bytes[0], ins_ror_bits[2]);
+            assert_eq(ins_srl1_bytes[1], ins_ror_bits[3]);
+            assert_eq(ins_srl1_bytes[2], 0);
+            assert_eq(ins_srl1_bytes[3], 0);
+            assert_eq(ins_srl1_bytes[4], 0);
+            assert_eq(ins_srl1_bytes[5], 0);
+        }
+        when ins_srl1_byte_selector[3] {
+            assert_eq(ins_srl1_bytes[0], ins_ror_bits[3]);
+            assert_eq(ins_srl1_bytes[1], 0);
+            assert_eq(ins_srl1_bytes[2], 0);
+            assert_eq(ins_srl1_bytes[3], 0);
+            assert_eq(ins_srl1_bytes[4], 0);
+        }
+
+        when is_ins {
+            assert_eq(1*ins_srl_amount_bits[0] + 2*ins_srl_amount_bits[1] + 4*ins_srl_amount_bits[2] + 8*ins_srl_amount_bits[3] + 16*ins_srl_amount_bits[4] + 32*ins_srl_amount_bits[5] + 64*ins_srl_amount_bits[6] + 128*ins_srl_amount_bits[7], specific[1] - specific[0]);
+            assert_eq(1*ins_srl_bit_selector[0] + 1*ins_srl_bit_selector[1] + 1*ins_srl_bit_selector[2] + 1*ins_srl_bit_selector[3] + 1*ins_srl_bit_selector[4] + 1*ins_srl_bit_selector[5] + 1*ins_srl_bit_selector[6] + 1*ins_srl_bit_selector[7], 1);
+            assert_eq(1*ins_srl_byte_selector[0] + 1*ins_srl_byte_selector[1] + 1*ins_srl_byte_selector[2] + 1*ins_srl_byte_selector[3], 1);
+        }
+        let ins_srl_n_bits: field = 1*ins_srl_amount_bits[0] + 2*ins_srl_amount_bits[1] + 4*ins_srl_amount_bits[2];
+        let ins_srl_n_bytes: field = ins_srl_amount_bits[3] + 2*ins_srl_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ins_srl_amount_bits[j]);
+            assert_bool(ins_srl_bit_selector[j]);
+            when ins_srl_bit_selector[j] { assert_eq(ins_srl_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ins_srl_byte_selector[j]);
+            when ins_srl_byte_selector[j] { assert_eq(ins_srl_n_bytes, mod_p(j)); }
+        }
+        assert_bool(ins_srl_msb);
+        when is_ins {
+            lookup Msb(ins_srl_msb, ins_srl1_bits[3]);
+            for i in 0..8 {
+                lookup ShrCarry(ins_srl_quotient[i], ins_srl_remainder[i], ins_srl_bytes[i], ins_srl_n_bits);
+                lookup U8(ins_srl_bytes[i]);
+                lookup U8(ins_srl_bits[i]);
+                lookup U8(ins_srl_quotient[i]);
+                lookup U8(ins_srl_remainder[i]);
+            }
+        }
+        let ins_srl_carry_multiplier: field = 256*ins_srl_bit_selector[0] + 128*ins_srl_bit_selector[1] + 64*ins_srl_bit_selector[2] + 32*ins_srl_bit_selector[3] + 16*ins_srl_bit_selector[4] + 8*ins_srl_bit_selector[5] + 4*ins_srl_bit_selector[6] + 2*ins_srl_bit_selector[7];
+        for i in 0..7 {
+            assert_eq(ins_srl_bits[i], ins_srl_quotient[i] + ins_srl_remainder[i + 1]*ins_srl_carry_multiplier);
+        }
+        assert_eq(ins_srl_bits[7], ins_srl_quotient[7]);
+        when ins_srl_byte_selector[0] {
+            assert_eq(ins_srl_bytes[0], ins_srl1_bits[0]);
+            assert_eq(ins_srl_bytes[1], ins_srl1_bits[1]);
+            assert_eq(ins_srl_bytes[2], ins_srl1_bits[2]);
+            assert_eq(ins_srl_bytes[3], ins_srl1_bits[3]);
+            assert_eq(ins_srl_bytes[4], 0);
+            assert_eq(ins_srl_bytes[5], 0);
+            assert_eq(ins_srl_bytes[6], 0);
+            assert_eq(ins_srl_bytes[7], 0);
+        }
+        when ins_srl_byte_selector[1] {
+            assert_eq(ins_srl_bytes[0], ins_srl1_bits[1]);
+            assert_eq(ins_srl_bytes[1], ins_srl1_bits[2]);
+            assert_eq(ins_srl_bytes[2], ins_srl1_bits[3]);
+            assert_eq(ins_srl_bytes[3], 0);
+            assert_eq(ins_srl_bytes[4], 0);
+            assert_eq(ins_srl_bytes[5], 0);
+            assert_eq(ins_srl_bytes[6], 0);
+        }
+        when ins_srl_byte_selector[2] {
+            assert_eq(ins_srl_bytes[0], ins_srl1_bits[2]);
+            assert_eq(ins_srl_bytes[1], ins_srl1_bits[3]);
+            assert_eq(ins_srl_bytes[2], 0);
+            assert_eq(ins_srl_bytes[3], 0);
+            assert_eq(ins_srl_bytes[4], 0);
+            assert_eq(ins_srl_bytes[5], 0);
+        }
+        when ins_srl_byte_selector[3] {
+            assert_eq(ins_srl_bytes[0], ins_srl1_bits[3]);
+            assert_eq(ins_srl_bytes[1], 0);
+            assert_eq(ins_srl_bytes[2], 0);
+            assert_eq(ins_srl_bytes[3], 0);
+            assert_eq(ins_srl_bytes[4], 0);
+        }
+
+        when is_ins {
+            assert_eq(1*ins_sll_amount_bits[0] + 2*ins_sll_amount_bits[1] + 4*ins_sll_amount_bits[2] + 8*ins_sll_amount_bits[3] + 16*ins_sll_amount_bits[4] + 32*ins_sll_amount_bits[5] + 64*ins_sll_amount_bits[6] + 128*ins_sll_amount_bits[7], 31 - specific[1] + specific[0]);
+            assert_eq(1*ins_sll_bit_selector[0] + 1*ins_sll_bit_selector[1] + 1*ins_sll_bit_selector[2] + 1*ins_sll_bit_selector[3] + 1*ins_sll_bit_selector[4] + 1*ins_sll_bit_selector[5] + 1*ins_sll_bit_selector[6] + 1*ins_sll_bit_selector[7], 1);
+            assert_eq(1*ins_sll_byte_selector[0] + 1*ins_sll_byte_selector[1] + 1*ins_sll_byte_selector[2] + 1*ins_sll_byte_selector[3], 1);
+        }
+        let ins_sll_n_bits: field = 1*ins_sll_amount_bits[0] + 2*ins_sll_amount_bits[1] + 4*ins_sll_amount_bits[2];
+        let ins_sll_n_bytes: field = ins_sll_amount_bits[3] + 2*ins_sll_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ins_sll_amount_bits[j]);
+            assert_bool(ins_sll_bit_selector[j]);
+            when ins_sll_bit_selector[j] { assert_eq(ins_sll_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ins_sll_byte_selector[j]);
+            when ins_sll_byte_selector[j] { assert_eq(ins_sll_n_bytes, mod_p(j)); }
+        }
+        when ins_sll_bit_selector[0] { assert_eq(ins_sll_multiplier, 1); }
+        when ins_sll_bit_selector[1] { assert_eq(ins_sll_multiplier, 2); }
+        when ins_sll_bit_selector[2] { assert_eq(ins_sll_multiplier, 4); }
+        when ins_sll_bit_selector[3] { assert_eq(ins_sll_multiplier, 8); }
+        when ins_sll_bit_selector[4] { assert_eq(ins_sll_multiplier, 16); }
+        when ins_sll_bit_selector[5] { assert_eq(ins_sll_multiplier, 32); }
+        when ins_sll_bit_selector[6] { assert_eq(ins_sll_multiplier, 64); }
+        when ins_sll_bit_selector[7] { assert_eq(ins_sll_multiplier, 128); }
+        assert_eq(ins_sll_bits[0], mod_p(int(b[0]))*ins_sll_multiplier - 256*ins_sll_carry[0]);
+        for i in 1..4 {
+            assert_eq(ins_sll_bits[i], mod_p(int(b[i]))*ins_sll_multiplier - 256*ins_sll_carry[i] + ins_sll_carry[i - 1]);
+        }
+        when is_ins {
+            for i in 0..4 { lookup U8(ins_sll_bits[i]); lookup U8(ins_sll_carry[i]); }
+        }
+        when ins_sll_byte_selector[0] {
+            assert_eq(specific[2], ins_sll_bits[0]);
+            assert_eq(specific[3], ins_sll_bits[1]);
+            assert_eq(specific[4], ins_sll_bits[2]);
+            assert_eq(specific[5], ins_sll_bits[3]);
+        }
+        when ins_sll_byte_selector[1] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], ins_sll_bits[0]);
+            assert_eq(specific[4], ins_sll_bits[1]);
+            assert_eq(specific[5], ins_sll_bits[2]);
+        }
+        when ins_sll_byte_selector[2] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], 0);
+            assert_eq(specific[4], ins_sll_bits[0]);
+            assert_eq(specific[5], ins_sll_bits[1]);
+        }
+        when ins_sll_byte_selector[3] {
+            assert_eq(specific[2], 0);
+            assert_eq(specific[3], 0);
+            assert_eq(specific[4], 0);
+            assert_eq(specific[5], ins_sll_bits[0]);
+        }
+
+        when is_ins {
+            assert_eq(1*ins_ror2_amount_bits[0] + 2*ins_ror2_amount_bits[1] + 4*ins_ror2_amount_bits[2] + 8*ins_ror2_amount_bits[3] + 16*ins_ror2_amount_bits[4] + 32*ins_ror2_amount_bits[5] + 64*ins_ror2_amount_bits[6] + 128*ins_ror2_amount_bits[7], 31 - specific[1]);
+            assert_eq(1*ins_ror2_bit_selector[0] + 1*ins_ror2_bit_selector[1] + 1*ins_ror2_bit_selector[2] + 1*ins_ror2_bit_selector[3] + 1*ins_ror2_bit_selector[4] + 1*ins_ror2_bit_selector[5] + 1*ins_ror2_bit_selector[6] + 1*ins_ror2_bit_selector[7], 1);
+            assert_eq(1*ins_ror2_byte_selector[0] + 1*ins_ror2_byte_selector[1] + 1*ins_ror2_byte_selector[2] + 1*ins_ror2_byte_selector[3], 1);
+        }
+        let ins_ror2_n_bits: field = 1*ins_ror2_amount_bits[0] + 2*ins_ror2_amount_bits[1] + 4*ins_ror2_amount_bits[2];
+        let ins_ror2_n_bytes: field = ins_ror2_amount_bits[3] + 2*ins_ror2_amount_bits[4];
+        for j in 0..8 {
+            assert_bool(ins_ror2_amount_bits[j]);
+            assert_bool(ins_ror2_bit_selector[j]);
+            when ins_ror2_bit_selector[j] { assert_eq(ins_ror2_n_bits, mod_p(j)); }
+        }
+        for j in 0..4 {
+            assert_bool(ins_ror2_byte_selector[j]);
+            when ins_ror2_byte_selector[j] { assert_eq(ins_ror2_n_bytes, mod_p(j)); }
+        }
+        assert_bool(ins_ror2_msb);
+        when is_ins {
+            lookup Msb(ins_ror2_msb, ins_add[3]);
+            for i in 0..8 {
+                lookup ShrCarry(ins_ror2_quotient[i], ins_ror2_remainder[i], ins_ror2_bytes[i], ins_ror2_n_bits);
+                lookup U8(ins_ror2_bytes[i]);
+                lookup U8(ins_ror2_bits[i]);
+                lookup U8(ins_ror2_quotient[i]);
+                lookup U8(ins_ror2_remainder[i]);
+            }
+        }
+        let ins_ror2_carry_multiplier: field = 256*ins_ror2_bit_selector[0] + 128*ins_ror2_bit_selector[1] + 64*ins_ror2_bit_selector[2] + 32*ins_ror2_bit_selector[3] + 16*ins_ror2_bit_selector[4] + 8*ins_ror2_bit_selector[5] + 4*ins_ror2_bit_selector[6] + 2*ins_ror2_bit_selector[7];
+        for i in 0..7 {
+            assert_eq(ins_ror2_bits[i], ins_ror2_quotient[i] + ins_ror2_remainder[i + 1]*ins_ror2_carry_multiplier);
+        }
+        assert_eq(ins_ror2_bits[7], ins_ror2_quotient[7]);
+        when ins_ror2_byte_selector[0] {
+            assert_eq(ins_ror2_bytes[0], ins_add[0]);
+            assert_eq(ins_ror2_bytes[1], ins_add[1]);
+            assert_eq(ins_ror2_bytes[2], ins_add[2]);
+            assert_eq(ins_ror2_bytes[3], ins_add[3]);
+            assert_eq(ins_ror2_bytes[4], mod_p(int(is_ins))*ins_add[0]);
+            assert_eq(ins_ror2_bytes[5], mod_p(int(is_ins))*ins_add[1]);
+            assert_eq(ins_ror2_bytes[6], mod_p(int(is_ins))*ins_add[2]);
+            assert_eq(ins_ror2_bytes[7], mod_p(int(is_ins))*ins_add[3]);
+        }
+        when ins_ror2_byte_selector[1] {
+            assert_eq(ins_ror2_bytes[0], ins_add[1]);
+            assert_eq(ins_ror2_bytes[1], ins_add[2]);
+            assert_eq(ins_ror2_bytes[2], ins_add[3]);
+            assert_eq(ins_ror2_bytes[3], mod_p(int(is_ins))*ins_add[0]);
+            assert_eq(ins_ror2_bytes[4], mod_p(int(is_ins))*ins_add[1]);
+            assert_eq(ins_ror2_bytes[5], mod_p(int(is_ins))*ins_add[2]);
+            assert_eq(ins_ror2_bytes[6], mod_p(int(is_ins))*ins_add[3]);
+        }
+        when ins_ror2_byte_selector[2] {
+            assert_eq(ins_ror2_bytes[0], ins_add[2]);
+            assert_eq(ins_ror2_bytes[1], ins_add[3]);
+            assert_eq(ins_ror2_bytes[2], mod_p(int(is_ins))*ins_add[0]);
+            assert_eq(ins_ror2_bytes[3], mod_p(int(is_ins))*ins_add[1]);
+            assert_eq(ins_ror2_bytes[4], mod_p(int(is_ins))*ins_add[2]);
+            assert_eq(ins_ror2_bytes[5], mod_p(int(is_ins))*ins_add[3]);
+        }
+        when ins_ror2_byte_selector[3] {
+            assert_eq(ins_ror2_bytes[0], ins_add[3]);
+            assert_eq(ins_ror2_bytes[1], mod_p(int(is_ins))*ins_add[0]);
+            assert_eq(ins_ror2_bytes[2], mod_p(int(is_ins))*ins_add[1]);
+            assert_eq(ins_ror2_bytes[3], mod_p(int(is_ins))*ins_add[2]);
+            assert_eq(ins_ror2_bytes[4], mod_p(int(is_ins))*ins_add[3]);
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

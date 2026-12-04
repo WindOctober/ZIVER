@@ -1,0 +1,212 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/store_le_fp_imm.rs
+
+field M31;
+
+const P: int = 2147483647;
+const PRIME_OVER_3_HIGH: int = 10923;
+const PRIME_OVER_2_HIGH: int = 16384;
+const STORE_LE_FP_IMM: field = 48;
+
+public table RangeCheck16(x: field) { predicate: range_u16(x); }
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table StoreLeFpImm {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub src_off: field;
+    pub imm: field;
+    pub dst_off: field;
+    pub src_val: field;
+    pub src_prev_clock: field;
+    pub dst_prev_val: field;
+    pub dst_prev_clock: field;
+
+    // Internal three-arc range decomposition scratch columns; `is_le` is the observable result.
+    aux a: field;
+    aux b: field;
+    aux keep_0_1: field;
+    aux keep_0_2: field;
+    aux keep_1_2: field;
+    aux arc_short_lo: field;
+    aux arc_short_hi: field;
+    aux arc_long_lo: field;
+    aux arc_long_hi: field;
+    wit is_le: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_src_addr: field;
+    aux out_src_clk: field;
+    aux out_src_v0: field;
+    aux out_src_v1: field;
+    aux out_src_v2: field;
+    aux out_src_v3: field;
+
+    aux out_dst_addr: field;
+    aux out_dst_clk: field;
+    aux out_dst_v0: field;
+    aux out_dst_v1: field;
+    aux out_dst_v2: field;
+    aux out_dst_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - src_prev_clock - active) < 1048576);
+        assume(int(clock - dst_prev_clock - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && src_off == 0 && imm == 0);
+            assume(dst_off == 0 && src_val == 0 && src_prev_clock == 0);
+            assume(dst_prev_val == 0 && dst_prev_clock == 0);
+        }
+
+        is_le = mod_p(int(int(src_val) <= int(imm)));
+        a = is_le * src_val + (1 - is_le) * imm;
+        b = is_le * imm + (1 - is_le) * src_val;
+
+        let len0: int = int(a);
+        let len1: int = int(b) - int(a);
+        if len1 < 0 { len1 = 0; }
+        let len2: int = P - 1 - int(b);
+        let idx0: int = 0;
+        let idx1: int = 1;
+        let idx2: int = 2;
+        // Stable sort of the three (length, index) pairs.
+        if len0 > len1 {
+            let saved_len: int = len0;
+            let saved_idx: int = idx0;
+            len0 = len1;
+            idx0 = idx1;
+            len1 = saved_len;
+            idx1 = saved_idx;
+        }
+        if len1 > len2 {
+            let saved_len: int = len1;
+            let saved_idx: int = idx1;
+            len1 = len2;
+            idx1 = idx2;
+            len2 = saved_len;
+            idx2 = saved_idx;
+        }
+        if len0 > len1 {
+            let saved_len: int = len0;
+            let saved_idx: int = idx0;
+            len0 = len1;
+            idx0 = idx1;
+            len1 = saved_len;
+            idx1 = saved_idx;
+        }
+        arc_short_lo = mod_p(len0 % PRIME_OVER_3_HIGH);
+        arc_short_hi = mod_p(len0 / PRIME_OVER_3_HIGH);
+        arc_long_lo = mod_p(len1 % PRIME_OVER_2_HIGH);
+        arc_long_hi = mod_p(len1 / PRIME_OVER_2_HIGH);
+        keep_0_1 = 0;
+        keep_0_2 = 0;
+        keep_1_2 = 0;
+        if enabler == 1 {
+            keep_0_1 = mod_p(int(idx2 == 2));
+            keep_0_2 = mod_p(int(idx2 == 1));
+            keep_1_2 = mod_p(int(idx2 == 0));
+        }
+
+        // Populate the boundary sinks from the component sends.
+        out_next_pc = pc + 1;
+        out_next_fp = fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = STORE_LE_FP_IMM;
+        out_inst_v1 = src_off;
+        out_inst_v2 = imm;
+        out_inst_v3 = dst_off;
+
+        out_src_addr = fp + src_off;
+        out_src_clk = clock;
+        out_src_v0 = src_val;
+        out_src_v1 = 0;
+        out_src_v2 = 0;
+        out_src_v3 = 0;
+
+        out_dst_addr = fp + dst_off;
+        out_dst_clk = clock;
+        out_dst_v0 = is_le;
+        out_dst_v1 = 0;
+        out_dst_v2 = 0;
+        out_dst_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        assert_zero(active * (1 - active));
+        assert_zero(keep_0_1 * (1 - keep_0_1));
+        assert_zero(keep_0_2 * (1 - keep_0_2));
+        assert_zero(keep_1_2 * (1 - keep_1_2));
+        assert_zero(active * (keep_0_1 + keep_0_2 + keep_1_2 - 1));
+        assert_zero(is_le * (1 - is_le));
+        let arc_short: field = arc_short_lo + arc_short_hi * PRIME_OVER_3_HIGH;
+        let arc_long: field = arc_long_lo + arc_long_hi * PRIME_OVER_2_HIGH;
+        let arc_sum: field = arc_short + arc_long;
+        let arc_prod: field = arc_short * arc_long;
+        assert_zero(keep_0_1 * (arc_sum - (a + b - a)));
+        assert_zero(keep_0_1 * (arc_prod - a * (b - a)));
+        assert_zero(keep_0_2 * (arc_sum - (a - 1 - b)));
+        assert_zero(keep_0_2 * (arc_prod - a * (-1 - b)));
+        assert_zero(keep_1_2 * (arc_sum - (b - a - 1 - b)));
+        assert_zero(keep_1_2 * (arc_prod - (b - a) * (-1 - b)));
+        assert_zero(active * (a - is_le * src_val - (1 - is_le) * imm));
+        assert_zero(active * (b - is_le * imm - (1 - is_le) * src_val));
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(pc + 1, fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, STORE_LE_FP_IMM, src_off, imm, dst_off; active);
+        send MemoryBus(pc, clock, STORE_LE_FP_IMM, src_off, imm, dst_off; active);
+        receive MemoryBus(fp + src_off, src_prev_clock, src_val, 0, 0, 0; active);
+        send MemoryBus(fp + src_off, clock, src_val, 0, 0, 0; active);
+        receive MemoryBus(fp + dst_off, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        send MemoryBus(fp + dst_off, clock, is_le, 0, 0, 0; active);
+        lookup RangeCheck16(arc_short_lo);
+        lookup RangeCheck16(arc_short_hi);
+        lookup RangeCheck16(arc_long_lo);
+        lookup RangeCheck16(arc_long_hi);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - src_prev_clock - active);
+        lookup RangeCheck20(clock - dst_prev_clock - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, STORE_LE_FP_IMM, src_off, imm, dst_off; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp + src_off, src_prev_clock, src_val, 0, 0, 0; active);
+        receive MemoryBus(out_src_addr, out_src_clk, out_src_v0, out_src_v1, out_src_v2, out_src_v3; active);
+        send MemoryBus(fp + dst_off, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        receive MemoryBus(out_dst_addr, out_dst_clk, out_dst_v0, out_dst_v1, out_dst_v2, out_dst_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,29 @@
+// Cairo-M preprocessed/range_check/{mod.rs,range_check_macro.rs}: RangeCheck8 row and lookup count.
+
+field M31;
+
+const TABLE_SIZE: int = 256;
+bus RangeCheck8(value: field);
+
+table PreprocessedRangeCheck8 {
+    rows: 1;
+    pub value: field;
+    pub lookup_count: field;
+    wit multiplicity: field;
+
+    gen {
+        assume(int(value) < TABLE_SIZE);
+        multiplicity = lookup_count;
+    }
+
+    constraints {
+        send RangeCheck8(value; multiplicity);
+        receive RangeCheck8(value; lookup_count);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

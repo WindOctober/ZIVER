@@ -1,0 +1,84 @@
+// Cairo-M (kkrt-labs/cairo-m @ 79c1b1e8): CAM-SND-01
+// Memory component emits (addr, clk, val) into MemoryBus with raw trace column `multiplicity`
+// lacking `m * (m - 1) * (m + 1) == 0`, allowing `m = 2` to balance two consumer reads
+// and fork memory.
+// Sources:
+//   G: crates/prover/src/adapter/memory.rs (honest multiplicities in {-1, 0, 1})
+//   C: crates/prover/src/components/memory.rs:294-367 (only enabler booleanity)
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+bus MemoryBus(addr: field, clk: field, val: field) {
+    balance: field;
+}
+bus ReadSpec(row_id: field, addr: field, clk: field, val: field, en: field);
+
+// Generator-only handoff of memory cell to consumer rows.
+map mem_cell: (ts: int, key: int) -> field { init: zero; }
+
+table MemoryChip {
+    rows: 1;
+    pub addr: field;
+    pub clk: field;
+    pub val: field;
+    pub dup_read: bool;
+    wit mult: field;
+
+    gen {
+        // Honest memory emits multiplicity 1 for a single read and cannot fork to two reads.
+        if dup_read == 1 {
+            reject();
+        }
+        mult = 1;
+        mem_cell[0] = (0, addr);
+        mem_cell[1] = (0, clk);
+        mem_cell[2] = (0, val);
+    }
+
+    constraints {
+        assert_bool(dup_read);
+        send ReadSpec(0, addr, clk, val, 1; 1);
+        send ReadSpec(1, addr, clk, val, mod_p(int(dup_read)); 1);
+        // Missing: assert_zero(mult * (mult - 1) * (mult + 1));
+        send MemoryBus(addr, clk, val; mult);
+    }
+}
+
+table ConsumerChip {
+    rows: 2;
+    aux en: bool;
+    aux addr: field;
+    aux clk: field;
+    aux val: field;
+
+    gen {
+        let (t0, a) = mem_cell[0];
+        let (t1, c) = mem_cell[1];
+        let (t2, v) = mem_cell[2];
+        addr = a;
+        clk = c;
+        val = v;
+        if is_first {
+            en = 1;
+        } else {
+            en = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(en);
+        if is_first {
+            receive ReadSpec(0, addr, clk, val, mod_p(int(en)); 1);
+        } else {
+            receive ReadSpec(1, addr, clk, val, mod_p(int(en)); 1);
+        }
+        receive MemoryBus(addr, clk, val; en);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

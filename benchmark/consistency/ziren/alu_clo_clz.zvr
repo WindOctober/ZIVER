@@ -1,0 +1,239 @@
+// Ziren-V2 alu/clo_clz/mod.rs + operations/shift_right_operation.rs.
+// Faithful AIR encoding: uses the exact inlined ShiftRightOperation constraints (no LeadingBit rewrite).
+
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table LtuOne(x: field, y: field) {
+    predicate: range_u8(x) && range_u8(y) && int(x) < int(y);
+}
+public table ByteMsb(bit: field, byte: field) {
+    predicate: range_u8(byte) && int(bit) == int(byte) / 128;
+}
+public table ShrCarry(shifted: field, carry: field, byte: field, shift: field) {
+    predicate:
+        range_u8(byte)
+        && ((shift == 0 && int(shifted) == int(byte) && int(carry) == 0)
+        || (shift == 1 && int(shifted) == int(byte) / 2 && int(carry) == int(byte) % 2)
+        || (shift == 2 && int(shifted) == int(byte) / 4 && int(carry) == int(byte) % 4)
+        || (shift == 3 && int(shifted) == int(byte) / 8 && int(carry) == int(byte) % 8)
+        || (shift == 4 && int(shifted) == int(byte) / 16 && int(carry) == int(byte) % 16)
+        || (shift == 5 && int(shifted) == int(byte) / 32 && int(carry) == int(byte) % 32)
+        || (shift == 6 && int(shifted) == int(byte) / 64 && int(carry) == int(byte) % 64)
+        || (shift == 7 && int(shifted) == int(byte) / 128 && int(carry) == int(byte) % 128));
+}
+
+table CloClz {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_clz: bool;
+    pub b: [u8; 4];
+
+    wit a: [field; 4];
+    wit bb: [field; 4];
+    wit is_bb_zero: field;
+
+    // Exact ShiftRightOperation columns from operations/shift_right_operation.rs.
+    // Marked `aux` because ShiftRightOperation::eval leaves them unconstrained when
+    // is_srl == 0 (bb == 0 or padding) and leaves tail byte_shift_result[i] for i+j >= 8 unpinned.
+    aux srl_b_msb: field;
+    aux srl_c_bits: [field; 8];
+    aux srl_shift_bits: [field; 8];
+    aux srl_shift_bytes: [field; 4];
+    aux srl_byte_shift: [field; 8];
+    aux srl_bit_shift: [field; 8];
+    aux srl_carry: [field; 8];
+    aux srl_shifted: [field; 8];
+
+    gen {
+        if is_real == 0 {
+            assume(is_clz == 0);
+            assume(b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0);
+            for i in 0..4 { a[i] = 0; bb[i] = 0; srl_shift_bytes[i] = 0; }
+            is_bb_zero = 0;
+            srl_b_msb = 0;
+            for i in 0..8 {
+                srl_c_bits[i] = 0;
+                srl_shift_bits[i] = 0;
+                srl_byte_shift[i] = 0;
+                srl_bit_shift[i] = 0;
+                srl_carry[i] = 0;
+                srl_shifted[i] = 0;
+            }
+        } else {
+            let count: int = 32;
+            let nonzero: int = 0;
+            for j in 0..4 {
+                if is_clz == 1 { bb[j] = mod_p(int(b[j])); }
+                else { bb[j] = mod_p(255 - int(b[j])); }
+                let power: int = 1;
+                for k in 0..8 {
+                    if int(bb[j]) / power % 2 == 1 {
+                        count = 31 - 8 * j - k;
+                        nonzero = 1;
+                    }
+                    power = 2 * power;
+                }
+            }
+            a[0] = mod_p(count);
+            a[1] = 0;
+            a[2] = 0;
+            a[3] = 0;
+            is_bb_zero = mod_p(1 - nonzero);
+
+            if nonzero == 1 {
+                let c0: int = 31 - count;
+                srl_b_msb = mod_p(int(bb[3]) / 128);
+                let byte_count: int = c0 / 8;
+                let bit_count: int = c0 % 8;
+                let p2: int = 1;
+                for k in 0..8 {
+                    srl_c_bits[k] = mod_p(c0 / p2 % 2);
+                    if bit_count == k { srl_shift_bits[k] = 1; } else { srl_shift_bits[k] = 0; }
+                    p2 = 2 * p2;
+                }
+                for j in 0..4 {
+                    if byte_count == j { srl_shift_bytes[j] = 1; } else { srl_shift_bytes[j] = 0; }
+                }
+                for i in 0..8 {
+                    srl_byte_shift[i] = 0;
+                    for j in 0..4 {
+                        if byte_count == j && i + j < 4 {
+                            srl_byte_shift[i] = bb[i + j];
+                        }
+                    }
+                    let div_k: int = 1;
+                    for k in 0..8 {
+                        if bit_count == k {
+                            srl_shifted[i] = mod_p(int(srl_byte_shift[i]) / div_k);
+                            srl_carry[i] = mod_p(int(srl_byte_shift[i]) % div_k);
+                        }
+                        div_k = 2 * div_k;
+                    }
+                }
+                let mult_k: int = 256;
+                for k in 0..8 {
+                    if bit_count == k {
+                        for i in 0..7 {
+                            srl_bit_shift[i] = mod_p((int(srl_shifted[i]) + mult_k * int(srl_carry[i + 1])) % 256);
+                        }
+                    }
+                    mult_k = mult_k / 2;
+                }
+                srl_bit_shift[7] = srl_shifted[7];
+            } else {
+                srl_b_msb = 0;
+                for j in 0..4 { srl_shift_bytes[j] = 0; }
+                for i in 0..8 {
+                    srl_c_bits[i] = 0;
+                    srl_shift_bits[i] = 0;
+                    srl_byte_shift[i] = 0;
+                    srl_bit_shift[i] = 0;
+                    srl_carry[i] = 0;
+                    srl_shifted[i] = 0;
+                }
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_clz);
+        assert_bool(is_real);
+        when is_clz == 1 { assert_eq(mod_p(int(is_real)), 1); }
+
+        let is_clo: field = mod_p(int(is_real)) - mod_p(int(is_clz));
+        for j in 0..4 {
+            when is_clo { assert_eq(mod_p(int(b[j])) + bb[j], 255); }
+            when is_clz == 1 { assert_eq(mod_p(int(b[j])), bb[j]); }
+            when is_real == 1 { lookup U8(bb[j]); }
+        }
+
+        when is_real == 1 {
+            lookup LtuOne(a[0], 33);
+            assert_zero(a[1]);
+            assert_zero(a[2]);
+            assert_zero(a[3]);
+        }
+
+        assert_bool(is_bb_zero);
+        when is_bb_zero {
+            assert_zero(bb[0] + 256 * bb[1] + 65536 * bb[2] + 16777216 * bb[3]);
+            assert_zero(bb[3]);
+            assert_eq(a[0], 32);
+        }
+
+        // Exact ShiftRightOperation::eval(bb, [31 - a[0], 0, 0, 0], is_srl, 0, 0).
+        let is_srl: field = mod_p(int(is_real)) - is_bb_zero;
+        assert_bool(srl_b_msb);
+        for j in 0..4 { assert_bool(srl_shift_bytes[j]); }
+        for k in 0..8 {
+            assert_bool(srl_shift_bits[k]);
+            assert_bool(srl_c_bits[k]);
+        }
+
+        when is_srl {
+            lookup ByteMsb(srl_b_msb, bb[3]);
+            let c_sum: field =
+                srl_c_bits[0] + 2 * srl_c_bits[1] + 4 * srl_c_bits[2] + 8 * srl_c_bits[3]
+                + 16 * srl_c_bits[4] + 32 * srl_c_bits[5] + 64 * srl_c_bits[6] + 128 * srl_c_bits[7];
+            assert_eq(c_sum, 31 - a[0]);
+
+            let bit_sum: field =
+                srl_shift_bits[0] + srl_shift_bits[1] + srl_shift_bits[2] + srl_shift_bits[3]
+                + srl_shift_bits[4] + srl_shift_bits[5] + srl_shift_bits[6] + srl_shift_bits[7];
+            assert_eq(bit_sum, 1);
+
+            let byte_sum: field =
+                srl_shift_bytes[0] + srl_shift_bytes[1] + srl_shift_bytes[2] + srl_shift_bytes[3];
+            assert_eq(byte_sum, 1);
+        }
+
+        let num_bits: field = srl_c_bits[0] + 2 * srl_c_bits[1] + 4 * srl_c_bits[2];
+        for k in 0..8 {
+            when srl_shift_bits[k] { assert_eq(num_bits, k); }
+        }
+        let num_bytes: field = srl_c_bits[3] + 2 * srl_c_bits[4];
+        for j in 0..4 {
+            when srl_shift_bytes[j] {
+                assert_eq(num_bytes, j);
+                for i in 0..8 {
+                    if i + j < 4 { assert_eq(srl_byte_shift[i], bb[i + j]); }
+                    else if i + j < 8 { assert_zero(srl_byte_shift[i]); }
+                }
+            }
+        }
+
+        let carry_mult: field =
+            256 * srl_shift_bits[0] + 128 * srl_shift_bits[1] + 64 * srl_shift_bits[2] + 32 * srl_shift_bits[3]
+            + 16 * srl_shift_bits[4] + 8 * srl_shift_bits[5] + 4 * srl_shift_bits[6] + 2 * srl_shift_bits[7];
+
+        for i in 0..8 {
+            when is_srl {
+                lookup ShrCarry(srl_shifted[i], srl_carry[i], srl_byte_shift[i], num_bits);
+                lookup U8(srl_byte_shift[i]);
+                lookup U8(srl_bit_shift[i]);
+                lookup U8(srl_carry[i]);
+                lookup U8(srl_shifted[i]);
+            }
+            if i < 7 {
+                assert_eq(srl_shifted[i] + srl_carry[i + 1] * carry_mult, srl_bit_shift[i]);
+            } else {
+                assert_eq(srl_shifted[7], srl_bit_shift[7]);
+            }
+        }
+
+        when is_srl {
+            assert_eq(srl_bit_shift[0], 1);
+            assert_zero(srl_bit_shift[1]);
+            assert_zero(srl_bit_shift[2]);
+            assert_zero(srl_bit_shift[3]);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

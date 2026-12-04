@@ -1,0 +1,197 @@
+// tools/pico/vm/src/chips/chips/riscv_memory/initialize_finalize/{columns,constraints,traces}.rs
+// Two adjacent sorted entries; endpoints and the global counterpart are event-boundary inputs.
+field KoalaBear;
+
+public table U8Pair(lo: field, hi: field) { predicate: int(lo) < 256 && int(hi) < 256; }
+public table U16Range(x: field) { predicate: range_u16(x); }
+bus Global(m0: field, m1: field, m2: field, m3: field, m4: field, m5: field, m6: field, m7: field,
+           is_send: field, is_receive: field, kind: field);
+
+table MemoryInitFinal {
+    rows: 1;
+    observe_when: is_real[0] || is_real[1];
+    pub is_real: [bool; 2];
+    pub is_event: [bool; 2];
+    pub is_comp: [bool; 2];
+    pub starts_trace: bool;
+    pub ends_trace: bool;
+    pub is_finalize: bool;
+    pub memory_kind: field;
+    pub addr: [u16; 6];
+    pub prev_addr: [u16; 6];
+    pub pv_previous: [u16; 3];
+    pub pv_last: [u16; 3];
+    pub chunk: [field; 2];
+    pub timestamp: [field; 2];
+    pub value: [u16; 8];
+    aux lower: [field; 2];
+    aux upper: [field; 2];
+    wit observed_lower: [field; 2];
+    wit observed_upper: [field; 2];
+    aux prev_zero: [field; 2];
+    aux prev_inv: [field; 2];
+    aux flag: [field; 8];
+    aux b_comp: [field; 2];
+    aux c_comp: [field; 2];
+    aux not_eq_inv: [field; 2];
+    aux lt_bit: [field; 2];
+    wit observed_lt: [field; 2];
+    // Independent counterparties for outgoing Global lookup slots.
+    aux global_slot5: [field; 2];
+    aux global_slot6: [field; 2];
+
+    gen {
+        assume(!starts_trace || is_event[0]);
+        assume(is_event[1] == 0 || is_event[0] == 1);
+        for r in 0..2 {
+            let a = 3*r;
+            let v = 4*r;
+            let first = starts_trace && r == 0;
+            if is_event[r] == 0 {
+                assume(is_real[r] == 0 && is_comp[r] == 0);
+                assume(chunk[r] == 0 && timestamp[r] == 0);
+                for i in 0..3 { assume(addr[a+i] == 0 && prev_addr[a+i] == 0); }
+                for i in 0..4 { assume(value[v+i] == 0); }
+            } else {
+                if is_real[r] && !is_finalize { assume(timestamp[r] == 1); }
+                if first {
+                    assume(is_real[0] == 1);
+                    for i in 0..3 { assume(prev_addr[i] == pv_previous[i]); }
+                    assume(is_comp[r] == (prev_addr[0] != 0 || prev_addr[1] != 0 || prev_addr[2] != 0));
+                    if !is_comp[0] {
+                        for i in 0..3 { assume(addr[i] == 0); }
+                        for i in 0..4 { assume(value[i] == 0); }
+                        assume(is_event[1] == 1 && is_real[1] == 1 && is_comp[1] == 1);
+                    }
+                } else {
+                    assume(is_comp[r] == is_real[r]);
+                    if r == 1 {
+                        assume(is_real[0] == 1 || is_real[1] == 0);
+                        for i in 0..3 { assume(prev_addr[3+i] == addr[i]); }
+                    }
+                }
+            }
+            let sum = mod_p(int(prev_addr[a]) + int(prev_addr[a+1]) + int(prev_addr[a+2]));
+            prev_zero[r] = 0; prev_inv[r] = 0;
+            if first && is_event[r] {
+                prev_zero[r] = sum == 0;
+                prev_inv[r] = inv(sum);
+            }
+            lower[r] = int(value[v+2]) % 256;
+            upper[r] = int(value[v+2]) / 256;
+            for i in 0..4 { flag[v+i] = 0; }
+            b_comp[r] = 0; c_comp[r] = 0; lt_bit[r] = 0; not_eq_inv[r] = 0;
+            if is_comp[r] {
+                let found = 0;
+                for j in 0..3 {
+                    let i = 2-j;
+                    if found == 0 && prev_addr[a+i] != addr[a+i] {
+                        flag[v+i] = 1;
+                        found = 1;
+                        b_comp[r] = prev_addr[a+i];
+                        c_comp[r] = addr[a+i];
+                    }
+                }
+                if found == 0 || int(b_comp[r]) >= int(c_comp[r]) {
+                    reject();
+                } else {
+                    lt_bit[r] = 1;
+                    not_eq_inv[r] = inv(b_comp[r] - c_comp[r]);
+                }
+            }
+            observed_lower[r] = lower[r]*mod_p(int(is_real[r]));
+            observed_upper[r] = upper[r]*mod_p(int(is_real[r]));
+            observed_lt[r] = lt_bit[r]*mod_p(int(is_comp[r]));
+            global_slot5[r] = mod_p(value[v]) + 65536*lower[r];
+            global_slot6[r] = mod_p(value[v+1]) + 65536*upper[r];
+        }
+        if is_real[0] && !is_real[1] {
+            for i in 0..3 { assume(pv_last[i] == addr[i]); }
+        }
+        if ends_trace && is_real[1] {
+            for i in 0..3 { assume(pv_last[i] == addr[3+i]); }
+        }
+    }
+
+    constraints {
+        let fin = mod_p(int(is_finalize));
+        for r in 0..2 {
+            let a = 3*r;
+            let v = 4*r;
+            let m = mod_p(int(is_real[r]));
+            let comp = mod_p(int(is_comp[r]));
+            assert_bool(is_real[r]);
+            assert_bool(is_comp[r]);
+            assert_eq(observed_lower[r], m*lower[r]);
+            assert_eq(observed_upper[r], m*upper[r]);
+            assert_eq(observed_lt[r], comp*lt_bit[r]);
+            assert_eq(mod_p(value[v+2]), lower[r] + 256*upper[r]);
+            when is_real[r] {
+                for i in 0..4 { lookup U16Range(mod_p(value[v+i])); }
+                for i in 0..3 {
+                    lookup U16Range(mod_p(addr[a+i]));
+                    lookup U16Range(mod_p(prev_addr[a+i]));
+                }
+                lookup U8Pair(lower[r], upper[r]);
+                when !is_finalize { assert_eq(timestamp[r], 1); }
+            }
+            let x0 = mod_p(addr[a]); let x1 = mod_p(addr[a+1]); let x2 = mod_p(addr[a+2]);
+            let v0 = mod_p(value[v]); let v1 = mod_p(value[v+1]); let v3 = mod_p(value[v+3]);
+            send Global(fin*chunk[r], fin*timestamp[r], x0, x1, x2,
+                        v0+65536*lower[r], v1+65536*upper[r], v3, 1-fin, fin, memory_kind; m);
+            receive Global(fin*chunk[r], fin*timestamp[r], x0, x1, x2,
+                           global_slot5[r], global_slot6[r], v3, 1-fin, fin, memory_kind; m);
+
+            let seen: field = flag[v+3];
+            let sb: field = 0;
+            let sc: field = 0;
+            assert_bool(flag[v+3]);
+            for j in 0..3 {
+                let i = 2-j;
+                assert_bool(flag[v+i]);
+                seen = seen + flag[v+i];
+                let b = mod_p(prev_addr[a+i]);
+                let c = mod_p(addr[a+i]);
+                assert_zero((comp-seen)*(b-c));
+                sb = sb + flag[v+i]*b;
+                sc = sc + flag[v+i]*c;
+            }
+            assert_bool(seen);
+            assert_eq(b_comp[r], sb);
+            assert_eq(c_comp[r], sc);
+            assert_zero(seen*(not_eq_inv[r]*(b_comp[r]-c_comp[r])-comp));
+            assert_bool(lt_bit[r]);
+            when is_comp[r] {
+                lookup U16Range(b_comp[r]-c_comp[r]+65536*lt_bit[r]);
+                assert_eq(lt_bit[r], 1);
+            }
+        }
+
+        when starts_trace {
+            assert_eq(mod_p(int(is_real[0])), 1);
+            let sum = mod_p(prev_addr[0]) + mod_p(prev_addr[1]) + mod_p(prev_addr[2]);
+            assert_eq(1-prev_inv[0]*sum, prev_zero[0]);
+            assert_bool(prev_zero[0]);
+            assert_zero(prev_zero[0]*sum);
+            for i in 0..3 { assert_eq(mod_p(prev_addr[i]), mod_p(pv_previous[i])); }
+            assert_eq(mod_p(int(is_comp[0])), mod_p(int(is_real[0]))*(1-prev_zero[0]));
+            assert_zero(prev_zero[0]*(mod_p(addr[0])+mod_p(addr[1])+mod_p(addr[2])));
+            assert_zero(prev_zero[0]*(mod_p(int(is_real[1]))-1));
+            assert_zero(prev_zero[0]*(mod_p(int(is_comp[1]))-1));
+            when !is_comp[0] { for i in 0..4 { assert_zero(mod_p(value[i])); } }
+        }
+        assert_eq(mod_p(int(is_comp[1])), mod_p(int(is_real[1])));
+        when !is_real[0] { assert_zero(mod_p(int(is_real[1]))); }
+        when is_real[1] {
+            for i in 0..3 { assert_eq(mod_p(prev_addr[3+i]), mod_p(addr[i])); }
+        }
+        when is_real[0] && !is_real[1] {
+            for i in 0..3 { assert_eq(mod_p(addr[i]), mod_p(pv_last[i])); }
+        }
+        when ends_trace && is_real[1] {
+            for i in 0..3 { assert_eq(mod_p(addr[3+i]), mod_p(pv_last[i])); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

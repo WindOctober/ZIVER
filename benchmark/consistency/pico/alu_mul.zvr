@@ -1,0 +1,171 @@
+// One MulValueCols lane: alu/mul/{columns,constraints,traces}.rs and
+// gadgets/{mul,u16_to_u8,msb}.rs. At the CPU ALU-bus boundary, the
+// selector tuple and input words are public; the result a is checked
+// against the emulator's AluEvent.a. This is not a CPU bus-balance check.
+
+field KoalaBear;
+const B: int = 256;
+const W: int = 65536;
+const TWO64: int = 18446744073709551616;
+public table U8Range(x: field, y: field) { predicate: range_u8(x) && range_u8(y); }
+public table U16Range(x: field) { predicate: range_u16(x); }
+public table ByteMSB(m: field, x: field) { predicate: range_u8(x) && m == int(x)/128; }
+
+table Mul {
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_mul: bool;
+    pub is_mulh: bool;
+    pub is_mulhu: bool;
+    pub is_mulhsu: bool;
+    pub is_mulw: bool;
+    pub b: [u16; 4];
+    pub c: [u16; 4];
+
+    wit a: [field; 4];
+    wit b_lower_byte: [field; 4];
+    wit c_lower_byte: [field; 4];
+    wit b_msb: bool;
+    wit c_msb: bool;
+    aux product_msb: bool;
+    wit b_sign_extend: bool;
+    wit c_sign_extend: bool;
+    wit product: [field; 16];
+    wit carry: [field; 16];
+
+    gen {
+        // generate_main leaves unused lanes entirely zero. These are
+        // generator preconditions on public cells, not padding AIR gates.
+        assume(is_mul + is_mulh + is_mulhu + is_mulhsu + is_mulw == int(is_real));
+        for i in 0..4 {
+            assume(is_real || (b[i] == 0 && c[i] == 0));
+            a[i] = 0;
+            b_lower_byte[i] = 0;
+            c_lower_byte[i] = 0;
+        }
+        b_msb = 0;
+        c_msb = 0;
+        product_msb = 0;
+        b_sign_extend = 0;
+        c_sign_extend = 0;
+        for i in 0..16 {
+            product[i] = 0;
+            carry[i] = 0;
+        }
+
+        if is_real {
+            for i in 0..4 {
+                b_lower_byte[i] = b[i] % B;
+                c_lower_byte[i] = c[i] % B;
+            }
+            b_msb = b[3] / (W/2);
+            c_msb = c[3] / (W/2);
+            b_sign_extend = (is_mulh || is_mulhsu) && b_msb;
+            c_sign_extend = is_mulh && c_msb;
+            let carry_in = 0;
+            for i in 0..16 {
+                let m = carry_in;
+                for j in 0..16 {
+                    if j <= i {
+                        let x = (B-1)*int(b_sign_extend);
+                        let y = (B-1)*int(c_sign_extend);
+                        if j < 8 {
+                            x = b[j/2] % B;
+                            if j%2 == 1 { x = b[j/2] / B; }
+                        }
+                        if i-j < 8 {
+                            y = c[(i-j)/2] % B;
+                            if (i-j)%2 == 1 { y = c[(i-j)/2] / B; }
+                        }
+                        m = m + x*y;
+                    }
+                }
+                carry[i] = m / B;
+                product[i] = m % B;
+                carry_in = int(carry[i]);
+            }
+
+            // AluEvent.a is computed independently of the MulGadget columns.
+            let bw = b[0] + W*b[1] + W*W*b[2] + W*W*W*b[3];
+            let cw = c[0] + W*c[1] + W*W*c[2] + W*W*W*c[3];
+            let bv = bw;
+            let cv = cw;
+            if (is_mulh || is_mulhsu) && bw >= TWO64/2 { bv = bw - TWO64; }
+            if is_mulh && cw >= TWO64/2 { cv = cw - TWO64; }
+            let out = bv*cv;
+            if is_mulh || is_mulhu || is_mulhsu { out = out / TWO64; }
+            if is_mulw {
+                out = (bw % (W*W))*(cw % (W*W)) % (W*W);
+                product_msb = out / (W*W/2);
+                if out >= W*W/2 { out = out - W*W; }
+            }
+            out = out % TWO64;
+            let place = 1;
+            for i in 0..4 {
+                a[i] = out / place % W;
+                place = place*W;
+            }
+        }
+    }
+
+    constraints {
+        let flag_sum = is_mul + is_mulh + is_mulhu + is_mulhsu + is_mulw;
+        assert_eq(is_real, flag_sum);
+        assert_bool(flag_sum);
+        when is_real { assert_eq(flag_sum, 1); }
+
+        // U16ToU8Gadget: the high byte is an expression, not a trace cell.
+        let b_ext = product;
+        let c_ext = product;
+        for i in 0..4 {
+            b_ext[2*i] = b_lower_byte[i];
+            b_ext[2*i+1] = (mod_p(b[i]) - b_ext[2*i])*inv(B);
+            c_ext[2*i] = c_lower_byte[i];
+            c_ext[2*i+1] = (mod_p(c[i]) - c_ext[2*i])*inv(B);
+            when is_real {
+                lookup U8Range(b_ext[2*i], b_ext[2*i+1]);
+                lookup U8Range(c_ext[2*i], c_ext[2*i+1]);
+            }
+        }
+        when is_real {
+            lookup ByteMSB(b_msb, b_ext[7]);
+            lookup ByteMSB(c_msb, c_ext[7]);
+        }
+        when is_mulw { lookup U16Range(2*a[1] - W*product_msb); }
+
+        assert_eq(b_sign_extend, (is_mulh + is_mulhsu)*b_msb);
+        assert_eq(c_sign_extend, is_mulh*c_msb);
+        for i in 8..16 {
+            b_ext[i] = (B-1)*b_sign_extend;
+            c_ext[i] = (B-1)*c_sign_extend;
+        }
+
+        for i in 0..16 {
+            let m: field = 0;
+            for j in 0..16 {
+                if j <= i { m = m + b_ext[j]*c_ext[i-j]; }
+            }
+            let carried = m - B*carry[i];
+            if i > 0 { carried = carried + carry[i-1]; }
+            when is_real { assert_eq(product[i], carried); }
+        }
+        let is_upper = is_mulh + is_mulhu + is_mulhsu;
+        for i in 0..4 {
+            when is_mulw {
+                if i < 2 { assert_eq(a[i], product[2*i] + B*product[2*i+1]); }
+                else { assert_eq(a[i], (W-1)*product_msb); }
+            }
+            when is_mul { assert_eq(a[i], product[2*i] + B*product[2*i+1]); }
+            when is_upper { assert_eq(a[i], product[8+2*i] + B*product[9+2*i]); }
+        }
+        // All unconditionally checked boolean cells have type bool.
+        when b_sign_extend { assert_eq(b_msb, 1); }
+        when c_sign_extend { assert_eq(c_msb, 1); }
+        when is_real {
+            for i in 0..16 { lookup U16Range(carry[i]); }
+            for i in 0..8 { lookup U8Range(product[2*i], product[2*i+1]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

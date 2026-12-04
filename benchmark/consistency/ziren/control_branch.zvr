@@ -1,0 +1,247 @@
+// Ziren-V2 control_flow/branch/{air,trace,columns}.rs.
+// Faithful AIR encoding: symbolic start_pc/shard/clk, explicit IsZeroOperation inverses,
+// explicit AddOperation carry columns, and StateBus delay-slot transition.
+
+field KoalaBear;
+
+const P: int = 0x7f000001;
+const WORD: int = 0x100000000;
+const BEQ: int = 21;
+const BGEZ: int = 22;
+const BGTZ: int = 23;
+const BLEZ: int = 24;
+const BLTZ: int = 25;
+const BNE: int = 26;
+
+public table Msb(x: int, sign: int) {
+    predicate: range_u8(x) && sign == x / 128;
+}
+public table LtuOne(x: int, y: int) {
+    predicate: range_u8(x) && range_u8(y) && x < y;
+}
+bus StateBus(shard: field, clk: field, pc: field, next_pc: field) {
+    balance: field;
+}
+
+// Generator-only handoff of symbolic entry state to boundary; constraints link only via StateBus.
+map init_state: (ts: int, k: int) -> field { init: zero; }
+
+table BranchTrace {
+    rows: 2;
+    pub shard: field;
+    pub clk: field;
+    pub start_pc: field;
+    pub opcode: u8;
+    pub a: [u8; 4];
+    pub b: [u8; 4];
+    pub imm: [u8; 4];
+
+    wit selector: [bool; 6];
+    wit eq_half: [bool; 2];
+    aux eq_half_inv: [field; 2];
+    wit a_eq_b: bool;
+    aux msb_a: bool;
+    aux a_gt_0: bool;
+    wit is_branching: bool;
+    wit next_pc: [u8; 4];
+    wit next_next_pc: [u8; 4];
+    wit add_carry: [bool; 3];
+    wit pc_hi_max: [bool; 2];
+    wit delivered_next_pc: field;
+
+    gen {
+        if is_first {
+            assume(BEQ <= int(opcode) && int(opcode) <= BNE);
+            assume(int(start_pc) + 8 < P);
+            init_state[0] = (0, shard);
+            init_state[1] = (0, clk);
+            init_state[2] = (0, start_pc);
+            let delay_pc: int = int(start_pc) + 4;
+
+            for k in 0..6 {
+                if int(opcode) == BEQ + k { selector[k] = 1; }
+                else { selector[k] = 0; }
+            }
+            let av: int = int(a[0]) + 256 * int(a[1]) + 65536 * int(a[2]) + 16777216 * int(a[3]);
+            let bv: int = 0;
+            if opcode == BEQ || opcode == BNE {
+                bv = int(b[0]) + 256 * int(b[1]) + 65536 * int(b[2]) + 16777216 * int(b[3]);
+            }
+            let d0: field = mod_p(av % 65536 - bv % 65536);
+            let d1: field = mod_p(av / 65536 - bv / 65536);
+            eq_half_inv[0] = inv(d0);
+            eq_half_inv[1] = inv(d1);
+            if d0 == 0 { eq_half[0] = 1; } else { eq_half[0] = 0; }
+            if d1 == 0 { eq_half[1] = 1; } else { eq_half[1] = 0; }
+            if av == bv { a_eq_b = 1; } else { a_eq_b = 0; }
+
+            let signed_a: int = av;
+            if av >= 0x80000000 { signed_a = av - WORD; }
+            msb_a = 0;
+            a_gt_0 = 0;
+            if opcode != BEQ && opcode != BNE {
+                msb_a = int(a[3]) / 128;
+                if signed_a > 0 { a_gt_0 = 1; }
+            }
+            is_branching = 0;
+            if (opcode == BEQ && av == bv) || (opcode == BNE && av != bv) ||
+                (opcode == BGEZ && signed_a >= 0) || (opcode == BGTZ && signed_a > 0) ||
+                (opcode == BLEZ && signed_a <= 0) || (opcode == BLTZ && signed_a < 0) {
+                is_branching = 1;
+            }
+
+            let target: int = delay_pc + 4;
+            if is_branching == 1 {
+                let offset: int = int(imm[0]) + 256 * int(imm[1]) + 65536 * int(imm[2]) + 16777216 * int(imm[3]);
+                target = (delay_pc + offset) % WORD;
+            }
+            if target >= P { reject(); }
+
+            let power: int = 1;
+            for j in 0..4 {
+                next_pc[j] = delay_pc / power % 256;
+                next_next_pc[j] = target / power % 256;
+                power = power * 256;
+            }
+            let cin: int = 0;
+            for j in 0..3 {
+                if is_branching == 1 {
+                    let s: int = int(next_pc[j]) + int(imm[j]) + cin;
+                    if s >= 256 { add_carry[j] = 1; cin = 1; }
+                    else { add_carry[j] = 0; cin = 0; }
+                } else {
+                    add_carry[j] = 0;
+                }
+            }
+            pc_hi_max[0] = 0;
+            pc_hi_max[1] = 0;
+            if next_pc[3] == 127 { pc_hi_max[0] = 1; }
+            if next_next_pc[3] == 127 { pc_hi_max[1] = 1; }
+            delivered_next_pc = 0;
+        } else {
+            for k in 0..6 { selector[k] = 0; }
+            for k in 0..2 { eq_half[k] = 0; eq_half_inv[k] = 0; pc_hi_max[k] = 0; }
+            for j in 0..3 { add_carry[j] = 0; }
+            for j in 0..4 { next_pc[j] = 0; next_next_pc[j] = 0; }
+            a_eq_b = 0; msb_a = 0; a_gt_0 = 0; is_branching = 0;
+            delivered_next_pc = mod_p(
+                int(prev(next_next_pc[0])) + 256 * int(prev(next_next_pc[1]))
+                + 65536 * int(prev(next_next_pc[2])) + 16777216 * int(prev(next_next_pc[3]))
+            );
+        }
+    }
+
+    constraints {
+        if is_first {
+            let flags: int = 0;
+            let decoded: int = 0;
+            for k in 0..6 {
+                flags = flags + int(selector[k]);
+                decoded = decoded + (BEQ + k) * int(selector[k]);
+            }
+            assert_eq(flags, 1);
+            assert_eq(decoded, opcode);
+
+            let zero_op: int = int(selector[1]) + int(selector[2]) + int(selector[3]) + int(selector[4]);
+            for h in 0..2 {
+                let d: field = mod_p(
+                    int(a[2 * h]) + 256 * int(a[2 * h + 1])
+                    - (1 - zero_op) * (int(b[2 * h]) + 256 * int(b[2 * h + 1]))
+                );
+                // Exact IsZeroOperation constraints: is_zero * d == 0 and 1 - is_zero == d * inv.
+                assert_zero(mod_p(int(eq_half[h])) * d);
+                assert_eq(1 - mod_p(int(eq_half[h])), d * eq_half_inv[h]);
+            }
+            assert_eq(a_eq_b, int(eq_half[0]) * int(eq_half[1]));
+
+            when zero_op == 1 {
+                lookup Msb(int(a[3]), int(msb_a));
+                assert_eq(a_gt_0, (1 - int(msb_a)) * (1 - int(a_eq_b)));
+            }
+            when selector[0] == 1 { assert_eq(is_branching, a_eq_b); }
+            when selector[1] == 1 { assert_eq(is_branching, 1 - int(msb_a)); }
+            when selector[2] == 1 { assert_eq(is_branching, a_gt_0); }
+            when selector[3] == 1 { assert_eq(is_branching, 1 - int(a_gt_0)); }
+            when selector[4] == 1 { assert_eq(is_branching, msb_a); }
+            when selector[5] == 1 { assert_eq(is_branching, 1 - int(a_eq_b)); }
+
+            when pc_hi_max[0] == 1 {
+                assert_eq(next_pc[3], 127);
+                assert_zero(int(next_pc[0]) + int(next_pc[1]) + int(next_pc[2]));
+            }
+            when pc_hi_max[0] == 0 { lookup LtuOne(int(next_pc[3]), 127); }
+            when pc_hi_max[1] == 1 {
+                assert_eq(next_next_pc[3], 127);
+                assert_zero(int(next_next_pc[0]) + int(next_next_pc[1]) + int(next_next_pc[2]));
+            }
+            when pc_hi_max[1] == 0 { lookup LtuOne(int(next_next_pc[3]), 127); }
+
+            let delay: field = mod_p(
+                int(next_pc[0]) + 256 * int(next_pc[1]) + 65536 * int(next_pc[2]) + 16777216 * int(next_pc[3])
+            );
+            let target: field = mod_p(
+                int(next_next_pc[0]) + 256 * int(next_next_pc[1]) + 65536 * int(next_next_pc[2]) + 16777216 * int(next_next_pc[3])
+            );
+
+            // Exact AddOperation constraints with boolean carry columns.
+            when is_branching == 1 {
+                for j in 0..3 { assert_bool(add_carry[j]); }
+                let ov0: field = mod_p(int(next_pc[0])) + mod_p(int(imm[0])) - mod_p(int(next_next_pc[0]));
+                let ov1: field = mod_p(int(next_pc[1])) + mod_p(int(imm[1])) - mod_p(int(next_next_pc[1])) + mod_p(int(add_carry[0]));
+                let ov2: field = mod_p(int(next_pc[2])) + mod_p(int(imm[2])) - mod_p(int(next_next_pc[2])) + mod_p(int(add_carry[1]));
+                let ov3: field = mod_p(int(next_pc[3])) + mod_p(int(imm[3])) - mod_p(int(next_next_pc[3])) + mod_p(int(add_carry[2]));
+                assert_zero(ov0 * (ov0 - 256));
+                assert_zero(ov1 * (ov1 - 256));
+                assert_zero(ov2 * (ov2 - 256));
+                assert_zero(ov3 * (ov3 - 256));
+                assert_zero(mod_p(int(add_carry[0])) * (ov0 - 256));
+                assert_zero((mod_p(int(add_carry[0])) - 1) * ov0);
+                assert_zero(mod_p(int(add_carry[1])) * (ov1 - 256));
+                assert_zero((mod_p(int(add_carry[1])) - 1) * ov1);
+                assert_zero(mod_p(int(add_carry[2])) * (ov2 - 256));
+                assert_zero((mod_p(int(add_carry[2])) - 1) * ov2);
+            }
+            when is_branching == 0 {
+                assert_eq(target, delay + 4);
+                for j in 0..3 { assert_zero(add_carry[j]); }
+            }
+
+            receive StateBus(shard, clk, start_pc, delay; 1);
+            send StateBus(shard, clk + 5, delay, target; 1);
+            assert_zero(delivered_next_pc);
+        } else {
+            receive StateBus(prev(shard), prev(clk) + 5, prev(start_pc) + 4, delivered_next_pc; 1);
+            for k in 0..6 { assert_zero(selector[k]); }
+            for k in 0..2 { assert_zero(eq_half[k]); assert_zero(pc_hi_max[k]); }
+            for j in 0..3 { assert_zero(add_carry[j]); }
+            for j in 0..4 { assert_zero(next_pc[j]); assert_zero(next_next_pc[j]); }
+            assert_zero(a_eq_b);
+            assert_zero(is_branching);
+        }
+    }
+}
+
+boundary {
+    wit b_shard: field;
+    wit b_clk: field;
+    wit b_start_pc: field;
+
+    gen {
+        let (t0, s) = init_state[0];
+        let (t1, c) = init_state[1];
+        let (t2, p) = init_state[2];
+        b_shard = s;
+        b_clk = c;
+        b_start_pc = p;
+    }
+
+    constraints {
+        send StateBus(b_shard, b_clk, b_start_pc, b_start_pc + 4; 1);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

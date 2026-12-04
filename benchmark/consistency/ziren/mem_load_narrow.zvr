@@ -1,0 +1,268 @@
+// Ziren-V2 memory/instructions/{load_narrow,common}.rs: LB/LBU/LH/LHU.
+// This cut includes the effective-address gadgets and the local trusted-read
+// timestamp checks. The memory multiset, register history, and instruction
+// frame's program/CPU state buses are external; mem_val is the supplied read.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table U16(x: field) { predicate: range_u16(x); }
+public table U10(x: field) { predicate: int(x) < 1024; }
+public table ByteMsb(bit: field, byte: field) {
+    predicate: range_u8(byte) && int(bit) == int(byte) / 128;
+}
+public table ByteLtu(out: field, x: field, y: field) {
+    predicate: range_u8(x) && range_u8(y) &&
+        ((out == 1 && int(x) < int(y)) || (out == 0 && int(x) >= int(y)));
+}
+public table ByteAnd(out: field, x: field, y: field) {
+    predicate: byte_and(out, x, y);
+}
+
+table LoadNarrow {
+    rows: 1;
+    observe_when: is_real;
+    // Public row-kind input; Rust spells it as the sum of the four flags.
+    pub is_real: bool;
+    pub is_lb: bool;
+    pub is_lbu: bool;
+    pub is_lh: bool;
+    pub is_lhu: bool;
+    pub op_a_0: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub mem_val: [u8; 4];
+    pub shard: u16;
+    pub clk: field;
+    pub prev_shard: u16;
+    pub prev_clk: field;
+
+    wit addr_word: [field; 4];
+    wit addr_ls_two_bits: field;
+    wit addr_msb_is_max: field;
+    wit addr_high_zero: field;
+    aux addr_high_inverse: field;
+    aux compare_clk: field;
+    aux diff_16bit_limb: field;
+    aux diff_high_limb: field;
+    // Definitional export for the memory-access endpoint, not a Rust column.
+    aux aligned_addr: field;
+
+    aux ls_bits_is_one: field;
+    aux ls_bits_is_two: field;
+    aux ls_bits_is_three: field;
+    aux val_lo: field;
+    aux val_hi: field;
+    aux most_sig_byte: field;
+    aux most_sig_bit: field;
+    aux sign_fill_byte: field;
+    aux sign_fill: field;
+    wit a_val: [field; 4];
+
+    gen {
+        assume(int(is_lb) + int(is_lbu) + int(is_lh) + int(is_lhu) == int(is_real));
+        if is_real == 0 {
+            // generate_memory_trace uses a zeroed row and a no-op pad callback.
+            // The inactive event's input words/timestamps are not consumed.
+            addr_ls_two_bits = 0;
+            aligned_addr = 0;
+            addr_msb_is_max = 0;
+            addr_high_zero = 0;
+            addr_high_inverse = 0;
+            compare_clk = 0;
+            diff_16bit_limb = 0;
+            diff_high_limb = 0;
+            ls_bits_is_one = 0;
+            ls_bits_is_two = 0;
+            ls_bits_is_three = 0;
+            val_lo = 0;
+            val_hi = 0;
+            most_sig_byte = 0;
+            most_sig_bit = 0;
+            sign_fill_byte = 0;
+            sign_fill = 0;
+            for i in 0..4 { addr_word[i] = 0; a_val[i] = 0; }
+        } else {
+            // Read-record timestamp invariant (< 2^26), placed before any reject().
+            assume(int(clk) < 67108864 && int(prev_clk) < 67108864);
+            // b.wrapping_add(c), as populated by AddOperation.
+            let carry: int = 0;
+            for i in 0..4 {
+                let sum: int = int(b[i]) + int(c[i]) + carry;
+                addr_word[i] = mod_p(sum % 256);
+                carry = sum / 256;
+            }
+            let offset: int = int(addr_word[0]) % 4;
+            addr_ls_two_bits = mod_p(offset);
+            let aligned: int = int(addr_word[0]) + 256*int(addr_word[1])
+                + 65536*int(addr_word[2]) + 16777216*int(addr_word[3]) - offset;
+            aligned_addr = mod_p(aligned);
+            // The executor rejects out-of-bounds and odd halfword addresses
+            // before producing a narrow-load event.
+            if aligned + 3 > 0x7F000000 ||
+                ((is_lh == 1 || is_lhu == 1) && offset % 2 == 1) { reject(); }
+
+            if addr_word[3] == 0x7F { addr_msb_is_max = 1; }
+            else { addr_msb_is_max = 0; }
+            let hi: field = addr_word[1] + addr_word[2] + addr_word[3];
+            if hi == 0 { addr_high_zero = 1; addr_high_inverse = 0; }
+            else { addr_high_zero = 0; addr_high_inverse = inv(hi); }
+
+            // Read-record timestamp population (MemoryAccessPosition::Memory = 0).
+            let diff: int = int(shard) - int(prev_shard) - 1;
+            compare_clk = 0;
+            if shard == prev_shard {
+                compare_clk = 1;
+                diff = int(clk) - int(prev_clk) - 1;
+            }
+            if diff < 0 { reject(); }
+            diff_16bit_limb = mod_p(diff % 65536);
+            diff_high_limb = mod_p(diff / 65536 % 1024);
+
+            if offset == 1 { ls_bits_is_one = 1; } else { ls_bits_is_one = 0; }
+            if offset == 2 { ls_bits_is_two = 1; } else { ls_bits_is_two = 0; }
+            if offset == 3 { ls_bits_is_three = 1; } else { ls_bits_is_three = 0; }
+            if is_lb == 1 || is_lbu == 1 {
+                for i in 0..4 {
+                    if offset == i { val_lo = mod_p(int(mem_val[i])); }
+                }
+                val_hi = 0;
+            } else if offset < 2 {
+                val_lo = mod_p(int(mem_val[0]));
+                val_hi = mod_p(int(mem_val[1]));
+            } else {
+                val_lo = mod_p(int(mem_val[2]));
+                val_hi = mod_p(int(mem_val[3]));
+            }
+
+            most_sig_byte = 0;
+            most_sig_bit = 0;
+            sign_fill_byte = 0;
+            sign_fill = 0;
+            if is_lb == 1 || is_lh == 1 {
+                if is_lb == 1 { most_sig_byte = val_lo; }
+                else { most_sig_byte = val_hi; }
+                most_sig_bit = mod_p(int(most_sig_byte) / 128);
+                if most_sig_bit == 1 {
+                    if is_lb == 1 { sign_fill_byte = 255; }
+                    sign_fill = 255;
+                }
+            }
+            if op_a_0 == 1 {
+                for i in 0..4 { a_val[i] = 0; }
+            } else {
+                a_val[0] = val_lo;
+                a_val[1] = val_hi + sign_fill_byte;
+                a_val[2] = sign_fill;
+                a_val[3] = sign_fill;
+            }
+        }
+    }
+
+    constraints {
+        let lb: field = mod_p(int(is_lb));
+        let lbu: field = mod_p(int(is_lbu));
+        let lh: field = mod_p(int(is_lh));
+        let lhu: field = mod_p(int(is_lhu));
+        let real: field = lb + lbu + lh + lhu;
+        assert_bool(is_lb);
+        assert_bool(is_lbu);
+        assert_bool(is_lh);
+        assert_bool(is_lhu);
+        assert_bool(real);
+        assert_eq(real, is_real);
+
+        // AddOperation::eval_check_value_only: carries are field expressions,
+        // including the outgoing carry of the last byte, not trace columns.
+        // 256.inverse() in KoalaBear (256 * 0x7E810001 == 1 in the field).
+        let base_inv: field = mod_p(0x7E810001);
+        let carry: field = 0;
+        for i in 0..4 {
+            carry = (mod_p(int(b[i])) + mod_p(int(c[i])) - addr_word[i] + carry) * base_inv;
+            when real {
+                assert_bool(carry);
+                lookup U8(addr_word[i]);
+            }
+        }
+        when real { assert_bool(real); }
+
+        // KoalaBearWordRangeChecker::range_check.
+        assert_bool(addr_msb_is_max);
+        when real == 0 { assert_zero(addr_msb_is_max); }
+        when addr_msb_is_max {
+            assert_eq(addr_word[3], 0x7F);
+            assert_zero(addr_word[0] + addr_word[1] + addr_word[2]);
+        }
+        when real - addr_msb_is_max { lookup ByteLtu(1, addr_word[3], 0x7F); }
+
+        // NUM_REGISTERS = 36; the LTU lookup is weighted by IsZero's result.
+        when addr_high_zero {
+            lookup ByteLtu(1, 35, addr_word[0]);
+            assert_eq(real, 1);
+        }
+        let hi: field = addr_word[1] + addr_word[2] + addr_word[3];
+        when real {
+            assert_eq(1 - addr_high_inverse * hi, addr_high_zero);
+            assert_bool(addr_high_zero);
+            when addr_high_zero { assert_zero(hi); }
+            lookup ByteAnd(addr_ls_two_bits, addr_word[0], 3);
+        }
+        assert_eq(aligned_addr,
+            addr_word[0] + 256*addr_word[1] + 65536*addr_word[2] + 16777216*addr_word[3] - addr_ls_two_bits);
+
+        // Local part of eval_memory_access_trusted at aligned_addr. The read
+        // shares its previous/current value, and does not request byte checks.
+        let prev_comp_value: field = compare_clk * prev_clk + (1 - compare_clk) * mod_p(int(prev_shard));
+        let current_comp_value: field = compare_clk * clk + (1 - compare_clk) * mod_p(int(shard));
+        when real {
+            assert_bool(compare_clk);
+            when compare_clk { assert_eq(shard, prev_shard); }
+            assert_eq(current_comp_value - prev_comp_value - 1, diff_16bit_limb + 65536*diff_high_limb);
+            lookup U16(diff_16bit_limb);
+            lookup U10(diff_high_limb);
+        }
+
+        let offset_is_zero: field = 1 - ls_bits_is_one - ls_bits_is_two - ls_bits_is_three;
+        assert_bool(ls_bits_is_one);
+        assert_bool(ls_bits_is_two);
+        assert_bool(ls_bits_is_three);
+        assert_bool(offset_is_zero);
+        when offset_is_zero { assert_zero(addr_ls_two_bits); }
+        when ls_bits_is_one { assert_eq(addr_ls_two_bits, 1); }
+        when ls_bits_is_two { assert_eq(addr_ls_two_bits, 2); }
+        when ls_bits_is_three { assert_eq(addr_ls_two_bits, 3); }
+
+        when lh + lhu { assert_zero(ls_bits_is_one + ls_bits_is_three); }
+        let mem_byte: field = mod_p(int(mem_val[0])) * offset_is_zero
+            + mod_p(int(mem_val[1])) * ls_bits_is_one
+            + mod_p(int(mem_val[2])) * ls_bits_is_two
+            + mod_p(int(mem_val[3])) * ls_bits_is_three;
+        when lb + lbu {
+            assert_eq(val_lo, mem_byte);
+            assert_zero(val_hi);
+        }
+        when lh + lhu {
+            assert_eq(val_lo, offset_is_zero * mod_p(int(mem_val[0])) + ls_bits_is_two * mod_p(int(mem_val[2])));
+            assert_eq(val_hi, offset_is_zero * mod_p(int(mem_val[1])) + ls_bits_is_two * mod_p(int(mem_val[3])));
+        }
+        when lb + lh { lookup ByteMsb(most_sig_bit, most_sig_byte); }
+        assert_eq(most_sig_byte, lb * val_lo + lh * val_hi);
+        let neg: field = (lb + lh) * most_sig_bit;
+        let neg_byte: field = lb * most_sig_bit;
+        assert_eq(sign_fill_byte, 255 * neg_byte);
+        assert_eq(sign_fill, 255 * neg);
+
+        let not_a0: field = 1 - mod_p(int(op_a_0));
+        when real {
+            assert_eq(a_val[0], not_a0 * val_lo);
+            assert_eq(a_val[1], not_a0 * (val_hi + sign_fill_byte));
+            assert_eq(a_val[2], not_a0 * sign_fill);
+            assert_eq(a_val[3], not_a0 * sign_fill);
+            for i in 0..4 { lookup U8(a_val[i]); }
+        }
+        when op_a_0 == 1 {
+            for i in 0..4 { assert_zero(a_val[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

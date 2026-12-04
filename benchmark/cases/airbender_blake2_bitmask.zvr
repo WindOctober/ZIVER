@@ -1,0 +1,58 @@
+// Airbender (matter-labs/zksync-airbender @ 6ec4ea7 / V2 0decdcdb): AB-SND-01
+// BLAKE2 extended-control delegation decomposes round_bitmask into bits without a
+// one-hot constraint (`sum(bits) == 1`), whereas the simulator asserts `is_power_of_two(mask)`.
+// Multi-bit masks turn word selection into a linear combination of multiple rounds.
+// Sources:
+//   G: risc_v_simulator/src/delegations/blake2_round_function_with_compression_mode.rs:89-95
+//   C: cs/src/delegation/blake2_round_with_extended_control/mod.rs:191-260,407-430
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+table Blake2RoundSelect {
+    rows: 1;
+    pub mask: u8;
+    pub m: [field; 4];
+    wit bits: [bool; 4];
+    wit selected: field;
+
+    gen {
+        assume(mask < 16);
+        bits[0] = bit_extract(mask, 0, 4);
+        bits[1] = bit_extract(mask, 1, 4);
+        bits[2] = bit_extract(mask, 2, 4);
+        bits[3] = bit_extract(mask, 3, 4);
+        let popcount: int = int(bits[0]) + int(bits[1]) + int(bits[2]) + int(bits[3]);
+        if popcount != 1 {
+            reject();
+        }
+        selected = mod_p(int(bits[0])) * m[0]
+                 + mod_p(int(bits[1])) * m[1]
+                 + mod_p(int(bits[2])) * m[2]
+                 + mod_p(int(bits[3])) * m[3];
+    }
+
+    constraints {
+        for i in 0..4 {
+            assert_bool(bits[i]);
+        }
+        assert_eq(
+            int(mask),
+            int(bits[0]) + 2 * int(bits[1]) + 4 * int(bits[2]) + 8 * int(bits[3])
+        );
+        // Missing: assert_eq(int(bits[0]) + int(bits[1]) + int(bits[2]) + int(bits[3]), 1);
+        assert_eq(
+            selected,
+            mod_p(int(bits[0])) * m[0]
+            + mod_p(int(bits[1])) * m[1]
+            + mod_p(int(bits[2])) * m[2]
+            + mod_p(int(bits[3])) * m[3]
+        );
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

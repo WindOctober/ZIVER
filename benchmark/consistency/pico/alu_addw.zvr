@@ -1,0 +1,62 @@
+// Pico chips/alu/addw/{constraints,traces}.rs; gadgets/{addw,msb}.rs.
+// One value slot; the external ALU bus is not balanced here.
+
+field KoalaBear;
+
+const W: int = 65536;
+public table U16Range(x: field) { predicate: range_u16(x); }
+
+table Addw {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_addw: bool;
+    pub b: [u16; 4];
+    pub c: [u16; 4];
+
+    wit a: [field; 4];
+    wit msb: field;
+
+    gen {
+        assume(is_real == is_addw);
+        if is_real == 0 {
+            for i in 0..4 { assume(b[i] == 0 && c[i] == 0); }
+            for i in 0..4 { a[i] = 0; }
+            msb = 0;
+        } else {
+            let carry = 0;
+            for i in 0..2 {
+                let sum = int(b[i]) + int(c[i]) + carry;
+                a[i] = sum % W;
+                carry = sum / W;
+            }
+            msb = int(a[1]) / 32768;
+            for i in 2..4 { a[i] = int(msb) * (W - 1); }
+        }
+    }
+
+    constraints {
+        assert_bool(is_addw);
+        assert_eq(mod_p(int(is_real)), mod_p(int(is_addw)));
+
+        let carry: field = 0;
+        let inv_w = inv(mod_p(W));
+        for i in 0..2 {
+            carry = (mod_p(b[i]) + mod_p(c[i]) - a[i] + carry) * inv_w;
+            when is_real {
+                assert_bool(carry);
+                lookup U16Range(a[i]);
+            }
+        }
+
+        assert_bool(msb);
+        when is_real { lookup U16Range(2 * a[1] - W * msb); }
+        for i in 2..4 { assert_eq(a[i], (W - 1) * msb); }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

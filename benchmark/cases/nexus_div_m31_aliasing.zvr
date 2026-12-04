@@ -1,0 +1,55 @@
+// Nexus zkVM production prover v0.3.6 (nexus-xyz/nexus-zkvm @ f2ad1265):
+// DIV overflow predicate reduces 4 dividend bytes mod M31 (2^31 - 1) and compares to 1,
+// because 0x80000000 % M31 == 1. However 0x00000001 and 0xFFFFFFFF also reduce to 1 mod M31,
+// allowing DIV(1, -1) and DIV(-1, -1) to set is_overflow = 1 and forge rd = 0x80000000.
+// Sources:
+//   G: vm/src/cpu (exact 32-bit signed overflow iff dividend == 0x80000000 && divisor == -1)
+//   C: prover/src/chips/instructions/m/gadget.rs:161-194, div_rem.rs:213-338
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+const I32_MIN_U32: int = 0x80000000;
+
+table DivOverflowCheck {
+    rows: 1;
+    pub b0: u8;
+    pub b1: u8;
+    pub b2: u8;
+    pub b3: u8;
+    pub is_div_neg1: bool;
+    wit is_overflow: bool;
+
+    gen {
+        let dividend: int = int(b0) + 256 * int(b1) + 65536 * int(b2) + 16777216 * int(b3);
+        if is_div_neg1 == 1 && dividend == I32_MIN_U32 {
+            is_overflow = 1;
+        } else {
+            is_overflow = 0;
+        }
+    }
+
+    constraints {
+        assert_bool(is_div_neg1);
+        assert_bool(is_overflow);
+        let dividend: int = int(b0) + 256 * int(b1) + 65536 * int(b2) + 16777216 * int(b3);
+        let combined: field = mod_p(dividend);
+        // Bug (gadget.rs:161-194): one-way check when is_overflow == 1 tests
+        // combined == 1 in M31, which passes for dividend in {1, 0x80000000, 0xFFFFFFFF}.
+        when is_overflow == 1 {
+            assert_eq(mod_p(int(is_div_neg1)), 1);
+            assert_eq(combined, 1);
+        }
+        // Normal signed path (div_rem.rs:263-281) rejects is_overflow == 0 on i32::MIN / -1
+        // because +2^31 cannot be represented as a non-negative signed 32-bit quotient.
+        when is_overflow == 0 {
+            assert(!(is_div_neg1 == 1 && dividend == I32_MIN_U32));
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

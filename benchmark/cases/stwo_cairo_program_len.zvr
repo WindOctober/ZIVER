@@ -1,0 +1,137 @@
+// stwo-cairo / starkware-libs/proving (@ 2b1fb4de / 303c0167): STWO-SND-01
+// PublicMemory LogUp binds only `program` entries [initial_pc, initial_pc + prog_len),
+// while verify_claim checks `initial_pc + 2 < initial_ap` without binding
+// `prog_len == initial_ap - 2 - initial_pc`, leaving [initial_pc + prog_len, initial_ap - 2)
+// as unconstrained private memory reachable by program[3] call target.
+// Sources:
+//   G: crates/prover/src/witness/cairo.rs:66
+//   C: crates/cairo-air/src/verifier.rs:29-66, crates/cairo-air/src/air.rs:459-482
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+bus MemoryBus(addr: field, val: field);
+bus CallBus(target: field);
+bus InitApBus(ap: field);
+
+// Generator-only handoff of public program words and call target.
+map sim: (ts: int, key: int) -> field { init: zero; }
+
+table PublicProgram {
+    rows: 1;
+    pub initial_pc: field;
+    pub initial_ap: field;
+    pub prog0: field;
+    pub prog1: field;
+    pub target_addr: field;
+    wit drain0: bool;
+    wit drain1: bool;
+
+    gen {
+        assume(initial_pc == 1);
+        assume(int(initial_ap) < 100);
+        // Program words are real Cairo instructions (never colliding with small initial_ap < 100,
+        // matching verifier.rs:199-205).
+        assume(int(prog0) >= 100 && int(prog1) >= 100);
+        // Honest program has length 2 at addresses [1, 3), so initial_ap == initial_pc + 4.
+        if initial_ap != initial_pc + 4 {
+            reject();
+        }
+        if target_addr == 1 {
+            drain0 = 0;
+            drain1 = 1;
+        } else if target_addr == 2 {
+            drain0 = 1;
+            drain1 = 0;
+        } else {
+            reject();
+        }
+        sim[0] = (0, prog0);
+        sim[1] = (0, prog1);
+        sim[2] = (0, target_addr);
+    }
+
+    constraints {
+        assert_eq(initial_pc, 1);
+        // verifier.rs:54 checks only initial_pc + 2 < initial_ap (no prog_len binding).
+        assert(int(initial_pc) + 2 < int(initial_ap));
+        assert(int(initial_ap) < 100);
+        assert_bool(drain0);
+        assert_bool(drain1);
+
+        // Public memory emits the 2 public program words [1, 3) plus safe_call at
+        // {initial_ap - 2, initial_ap - 1} (air.rs:476-479) and drains unused entries.
+        // MemoryAddressToId enforces single-valuedness if safe_call overlaps address 2.
+        when initial_ap == 4 {
+            assert_eq(prog1, initial_ap);
+        }
+        send MemoryBus(1, prog0; 1);
+        send MemoryBus(2, prog1; 1);
+        receive MemoryBus(1, prog0; drain0);
+        receive MemoryBus(2, prog1; drain1);
+        send MemoryBus(initial_ap - 2, initial_ap; 1);
+        send MemoryBus(initial_ap - 1, 0; 1);
+        receive MemoryBus(initial_ap - 2, initial_ap; 1);
+        receive MemoryBus(initial_ap - 1, 0; 1);
+        send CallBus(target_addr; 1);
+        send InitApBus(initial_ap; 1);
+    }
+}
+
+table PrivateMemCell {
+    rows: 1;
+    wit is_real: bool;
+    wit addr: field;
+    wit val: field;
+    aux pub_ap: field;
+
+    gen {
+        is_real = 0;
+        addr = 0;
+        val = 0;
+        pub_ap = 5;
+    }
+
+    constraints {
+        assert_bool(is_real);
+        receive InitApBus(pub_ap; 1);
+        // Unbound gap lies strictly between public program [1, 3) and safe_call [initial_ap - 2, initial_ap).
+        when is_real == 1 {
+            assert(int(addr) >= 3 && int(addr) < int(pub_ap) - 2);
+        }
+        when is_real == 0 {
+            assert_zero(addr);
+            assert_zero(val);
+        }
+        send MemoryBus(addr, val; is_real);
+    }
+}
+
+table CpuCallFetch {
+    rows: 1;
+    wit call_target: field;
+    wit fetched_instr: field;
+
+    gen {
+        let (t0, p0) = sim[0];
+        let (t1, p1) = sim[1];
+        let (t2, tgt) = sim[2];
+        call_target = tgt;
+        if tgt == 1 {
+            fetched_instr = p0;
+        } else {
+            fetched_instr = p1;
+        }
+    }
+
+    constraints {
+        receive CallBus(call_target; 1);
+        receive MemoryBus(call_target, fetched_instr; 1);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

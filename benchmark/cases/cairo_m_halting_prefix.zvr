@@ -1,0 +1,87 @@
+// Cairo-M (kkrt-labs/cairo-m @ 79c1b1e8): CAM-SND-02
+// Halting condition (pc == program_length) exists only in the runner; verifier and
+// PublicData balance StateBus endpoints without binding final_pc == prog_len,
+// allowing arbitrary execution prefixes to prove as complete.
+// Sources:
+//   G: crates/runner/src/vm/mod.rs:163
+//   C: crates/prover/src/verifier.rs
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+const PRIME: int = 0x7FFFFFFF;
+
+bus StateBus(clk: field, pc: field);
+
+map trace_end: (ts: int, key: int) -> field { init: zero; }
+
+table CpuStep {
+    rows: 2;
+    pub start_pc: field;
+    wit is_real: bool;
+    wit clk: field;
+    wit pc: field;
+    wit next_pc: field;
+
+    gen {
+        if is_first {
+            assume(int(start_pc) + 2 < PRIME);
+            is_real = 1;
+            clk = 0;
+            pc = start_pc;
+            next_pc = start_pc + 1;
+            trace_end[0] = (0, start_pc);
+        } else {
+            is_real = 1;
+            clk = 1;
+            pc = prev(next_pc);
+            next_pc = pc + 1;
+            trace_end[1] = (2, next_pc);
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        when is_first {
+            assert_eq(is_real, 1);
+            assert_zero(clk);
+            assert_eq(pc, start_pc);
+        }
+        when is_real == 1 {
+            assert_eq(next_pc, pc + 1);
+        }
+        when is_real == 0 {
+            assert_zero(clk);
+            assert_zero(pc);
+            assert_zero(next_pc);
+        }
+        receive StateBus(clk, pc; is_real);
+        send StateBus(clk + 1, next_pc; is_real);
+    }
+}
+
+boundary {
+    aux start_pc: field;
+    wit end_clk: field;
+    wit final_pc: field;
+
+    gen {
+        let (t0, s_pc) = trace_end[0];
+        let (t1, f_pc) = trace_end[1];
+        start_pc = s_pc;
+        end_clk = mod_p(t1);
+        final_pc = f_pc;
+    }
+
+    constraints {
+        send StateBus(0, start_pc; 1);
+        receive StateBus(end_clk, final_pc; 1);
+        // Missing: assert_eq(final_pc, start_pc + 2);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

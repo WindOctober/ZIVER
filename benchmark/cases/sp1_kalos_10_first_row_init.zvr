@@ -1,0 +1,34 @@
+// SP1 (Kalos-10): CpuChip omits first-row initialization constraints on clk and pc.
+// Expected: INCONSISTENT (under)
+
+field BabyBear;
+
+table CpuChip {
+    rows: 2;
+    pub start_pc: field;
+    wit clk: field;
+    wit pc: field;
+
+    gen {
+        if is_first {
+            clk = 0;
+            pc = start_pc;
+        } else {
+            clk = prev(clk) + 4;
+            pc = prev(pc) + 4;
+        }
+    }
+
+    constraints {
+        when !is_last {
+            assert_eq(next(clk), clk + 4);
+            assert_eq(next(pc), pc + 4);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

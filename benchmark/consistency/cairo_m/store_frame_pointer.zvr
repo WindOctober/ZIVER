@@ -1,0 +1,108 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/store_frame_pointer.rs
+
+field M31;
+
+const STORE_FRAME_POINTER: field = 43;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table StoreFramePointer {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub inst_imm: field;
+    pub inst_dst_off: field;
+    pub dst_prev_val: field;
+    pub dst_prev_clock: field;
+
+    wit imm: field;
+    wit dst_off: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_dst_addr: field;
+    aux out_dst_clk: field;
+    aux out_dst_v0: field;
+    aux out_dst_v1: field;
+    aux out_dst_v2: field;
+    aux out_dst_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - dst_prev_clock - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && inst_imm == 0 && inst_dst_off == 0);
+            assume(dst_prev_val == 0 && dst_prev_clock == 0);
+        }
+
+        imm = inst_imm;
+        dst_off = inst_dst_off;
+
+        // Populate the boundary sinks from the component sends.
+        out_next_pc = pc + 1;
+        out_next_fp = fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = STORE_FRAME_POINTER;
+        out_inst_v1 = imm;
+        out_inst_v2 = dst_off;
+        out_inst_v3 = 0;
+
+        out_dst_addr = fp + dst_off;
+        out_dst_clk = clock;
+        out_dst_v0 = fp + imm;
+        out_dst_v1 = 0;
+        out_dst_v2 = 0;
+        out_dst_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        assert_zero(active * (1 - active));
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(pc + 1, fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, STORE_FRAME_POINTER, imm, dst_off, 0; active);
+        send MemoryBus(pc, clock, STORE_FRAME_POINTER, imm, dst_off, 0; active);
+        receive MemoryBus(fp + dst_off, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        send MemoryBus(fp + dst_off, clock, fp + imm, 0, 0, 0; active);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - dst_prev_clock - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, STORE_FRAME_POINTER, inst_imm, inst_dst_off, 0; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp + inst_dst_off, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        receive MemoryBus(out_dst_addr, out_dst_clk, out_dst_v0, out_dst_v1, out_dst_v2, out_dst_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,62 @@
+// Nexus zkVM prover2 (nexus-xyz/nexus-zkvm @ f2ad1265): NEX-SND-01
+// ADD/SUB/SLTU chips omit booleanity constraints `h * (1 - h) == 0` on 16-bit limb carries
+// HCarry over M31 (2^31 - 1), allowing arbitrary sums (e.g. 5 + 3 = 0 with h1=262144, h2=4).
+// Sources:
+//   G: prover2/machine/src/components/execution/add/mod.rs:133 (0/1 carry bits)
+//   C: prover2/machine/src/components/execution/add/mod.rs:234-282
+// Expected verdict: INCONSISTENT (under)
+
+field M31;
+
+const BASE16: int = 65536;
+
+table Add32Limbs {
+    rows: 1;
+    pub b_lo: u16;
+    pub b_hi: u16;
+    pub c_lo: u16;
+    pub c_hi: u16;
+    wit a_lo: u16;
+    wit a_hi: u16;
+    aux h1: field;
+    aux h2: field;
+
+    gen {
+        let s0: int = int(b_lo) + int(c_lo);
+        if s0 >= BASE16 {
+            h1 = 1;
+            a_lo = s0 - BASE16;
+        } else {
+            h1 = 0;
+            a_lo = s0;
+        }
+        let s1: int = int(b_hi) + int(c_hi) + int(h1);
+        if s1 >= BASE16 {
+            h2 = 1;
+            a_hi = s1 - BASE16;
+        } else {
+            h2 = 0;
+            a_hi = s1;
+        }
+    }
+
+    constraints {
+        assert_range(a_lo, u16);
+        assert_range(a_hi, u16);
+        // Limb equations modulo M31 without `assert_bool(h1); assert_bool(h2);`
+        assert_eq(
+            mod_p(int(b_lo) + int(c_lo)),
+            mod_p(int(a_lo) + BASE16 * int(h1))
+        );
+        assert_eq(
+            mod_p(int(b_hi) + int(c_hi) + int(h1)),
+            mod_p(int(a_hi) + BASE16 * int(h2))
+        );
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: row;
+}

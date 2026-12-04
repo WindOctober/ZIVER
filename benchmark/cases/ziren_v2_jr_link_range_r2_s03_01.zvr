@@ -1,0 +1,117 @@
+// Ziren V2 (R2-S03-01): on no-link jumps (`op_a_0 == 1`), `frame/mod.rs:139,237`
+// forces `link = *op_a_access.value() = 0`, so `jump/air.rs:62-67` range-checks
+// `0` and emits `ByteLtu(0, 127)`. However `jump/trace.rs:111` calls
+// `op_a_range_checker.populate(blu, event.a)` using `event.a = next_pc + 4`,
+// causing Byte-bus LogUp imbalance whenever `event.a >= 0x0100_0000` (within
+// reachable code memory `MAX_CODE_MEMORY = 0x3F00_0000`, `program.rs:28`).
+// Sources:
+//   G: crates/core/machine/src/control_flow/jump/trace.rs:104-115, frame/mod.rs:234-239
+//   C: crates/core/machine/src/control_flow/jump/air.rs:56-67, frame/mod.rs:139
+// Expected: INCONSISTENT (over)
+
+field KoalaBear;
+
+public table ByteLtu(a: field, b: field) {
+    predicate: range_u8(a) && range_u8(b) && int(a) < int(b);
+}
+
+bus ByteLtuBus(a: field, b: field);
+
+// Generator-only handoff from jump/trace.rs:111 to ByteChip multiplicity.
+map blu: (key: int, slot: int) -> field { init: zero; }
+
+table JrChip {
+    rows: 1;
+    pub is_real: bool;
+    pub op_a_0: bool;
+    pub next_pc: u32;
+    wit link: [u8; 4];
+    aux most_sig_byte_is_max: field;
+
+    // Inactive rows do not retire.
+    observe_when: is_real == 1;
+
+    gen {
+        // Reachable code memory: next_pc < MAX_CODE_MEMORY = 0x3F00_0000 (program.rs:28).
+        assume(int(next_pc) < 0x3F000000);
+        if is_real == 1 {
+            let ev_a = u32_bytes(next_pc + 4);
+            if op_a_0 == 0 {
+                link = ev_a;
+            } else {
+                // frame/mod.rs:237-239: $zero register access value is forced to 0.
+                for i in 0..4 {
+                    link[i] = 0;
+                }
+            }
+            // Bug (jump/trace.rs:111): populates op_a_range_checker from event.a, not link.
+            if ev_a[3] == 127 {
+                most_sig_byte_is_max = 1;
+                blu[0] = (0, 0);
+            } else {
+                most_sig_byte_is_max = 0;
+                blu[0] = (mod_p(int(ev_a[3])), 1);
+            }
+        } else {
+            for i in 0..4 {
+                link[i] = 0;
+            }
+            most_sig_byte_is_max = 0;
+            blu[0] = (0, 0);
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(op_a_0);
+        // frame/mod.rs:139: when(op_a_0).assert_word_zero(*op_a_access.value())
+        when op_a_0 == 1 {
+            for i in 0..4 {
+                assert_zero(mod_p(int(link[i])));
+            }
+        }
+        when is_real == 1 && op_a_0 == 0 {
+            assert_eq(
+                mod_p(int(link[0]) + 256 * int(link[1]) + 65536 * int(link[2]) + 16777216 * int(link[3])),
+                mod_p(int(next_pc) + 4)
+            );
+        }
+
+        // KoalaBearWordRangeChecker (jump/air.rs:62-67): range-checks `link` on every real row.
+        assert_bool(most_sig_byte_is_max);
+        when is_real == 0 {
+            assert_zero(most_sig_byte_is_max);
+        }
+        when most_sig_byte_is_max {
+            assert_eq(mod_p(int(link[3])), 127);
+            assert_zero(mod_p(int(link[0])) + mod_p(int(link[1])) + mod_p(int(link[2])));
+        }
+        send ByteLtuBus(mod_p(int(link[3])), 127; mod_p(int(is_real)) - most_sig_byte_is_max);
+    }
+}
+
+table ByteLtuRow {
+    rows: 1;
+    aux row_a: field;
+    aux mult: field;
+
+    gen {
+        let (a_val, m_val) = blu[0];
+        row_a = a_val;
+        mult = m_val;
+    }
+
+    constraints {
+        assert_bool(mult);
+        when mult {
+            lookup ByteLtu(row_a, 127);
+        }
+        receive ByteLtuBus(row_a, 127; mult);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

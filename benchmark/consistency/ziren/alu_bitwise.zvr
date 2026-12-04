@@ -1,0 +1,80 @@
+// Ziren-V2 alu/bitwise/mod.rs.
+// One ALU row; fetch, access history, and CPU chaining are outside this cut.
+field KoalaBear;
+
+public table U8(x: field) { predicate: range_u8(x); }
+public table ByteLogic(a: field, b: field, c: field, x: field, o: field, d: field, n: field) {
+    predicate: range_u8(a) && range_u8(b) && range_u8(c)
+        && a == mod_p((int(x) + int(o) - int(n))*(int(b) + int(c)) + 255*int(n)
+            + (int(d) - 2*int(x) - int(o) + int(n))*(
+                (int(b) / 1 % 2)*(1*(int(c) / 1 % 2))
+                + (int(b) / 2 % 2)*(2*(int(c) / 2 % 2))
+                + (int(b) / 4 % 2)*(4*(int(c) / 4 % 2))
+                + (int(b) / 8 % 2)*(8*(int(c) / 8 % 2))
+                + (int(b) / 16 % 2)*(16*(int(c) / 16 % 2))
+                + (int(b) / 32 % 2)*(32*(int(c) / 32 % 2))
+                + (int(b) / 64 % 2)*(64*(int(c) / 64 % 2))
+                + (int(b) / 128 % 2)*(128*(int(c) / 128 % 2))));
+}
+
+table Bitwise {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_xor: bool;
+    pub is_or: bool;
+    pub is_and: bool;
+    pub is_nor: bool;
+    pub b: [u8; 4];
+    pub c: [u8; 4];
+    pub dest_is_zero: bool;
+    wit a: [field; 4];
+    wit lookup_gate: field;
+
+    gen {
+        assume(int(is_xor) + int(is_or) + int(is_and) + int(is_nor) == int(is_real));
+        if is_real == 0 {
+            assume(dest_is_zero == 0);
+            for i in 0..4 {
+                assume(b[i] == 0 && c[i] == 0);
+                a[i] = 0;
+            }
+            lookup_gate = 0;
+        } else {
+            lookup_gate = mod_p(1 - int(dest_is_zero));
+            for i in 0..4 {
+                let common: int = 0;
+                let power: int = 1;
+                for k in 0..8 {
+                    common = common + (int(b[i]) / power % 2)*(power*(int(c[i]) / power % 2));
+                    power = 2*power;
+                }
+                let sum: int = int(b[i]) + int(c[i]);
+                if dest_is_zero == 1 { a[i] = 0; }
+                else {
+                    a[i] = mod_p((int(is_xor) + int(is_or) - int(is_nor))*sum
+                        + 255*int(is_nor) + (int(is_and) - 2*int(is_xor) - int(is_or) + int(is_nor))*common);
+                }
+            }
+        }
+    }
+
+    constraints {
+        assert_bool(is_real);
+        assert_bool(is_xor);
+        assert_bool(is_or);
+        assert_bool(is_and);
+        assert_bool(is_nor);
+        assert_eq(mod_p(int(is_xor)) + mod_p(int(is_or)) + mod_p(int(is_and)) + mod_p(int(is_nor)), is_real);
+        assert_eq(lookup_gate, mod_p(int(is_real))*(1 - mod_p(int(dest_is_zero))));
+        for i in 0..4 {
+            when lookup_gate { lookup ByteLogic(a[i], mod_p(int(b[i])), mod_p(int(c[i])), mod_p(int(is_xor)), mod_p(int(is_or)), mod_p(int(is_and)), mod_p(int(is_nor))); }
+        }
+        for i in 0..4 {
+            when is_real == 1 { lookup U8(a[i]); }
+            when dest_is_zero == 1 { assert_zero(a[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

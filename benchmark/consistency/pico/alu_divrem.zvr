@@ -1,0 +1,560 @@
+// One DivRemValueCols lane: alu/divrem/{columns,constraints,traces,utils}.rs.
+// At the CPU ALU-bus boundary, the selectors and raw register inputs are public;
+// a is checked against AluEvent.a, not pinned by a CPU sender. Byte table lookups
+// and the constraints on the matched negative-value ADD requests are included.
+
+field KoalaBear;
+const B: int = 256;
+const W: int = 65536;
+const TWO64: int = 18446744073709551616;
+public table U8Range(x: field, y: field) { predicate: range_u8(x) && range_u8(y); }
+public table U16Range(x: field) { predicate: range_u16(x); }
+public table ByteMSB(m: field, x: field) { predicate: range_u8(x) && m == int(x)/128; }
+
+table DivRem {
+    observe_when: is_real;
+    pub is_real: bool;
+    pub is_div: bool;
+    pub is_divu: bool;
+    pub is_rem: bool;
+    pub is_remu: bool;
+    pub is_divw: bool;
+    pub is_remw: bool;
+    pub is_divuw: bool;
+    pub is_remuw: bool;
+    pub b_raw: [u16; 4];
+    pub c_raw: [u16; 4];
+
+    wit a: [field; 4];
+    wit b: [field; 4];
+    wit c: [field; 4];
+    wit quotient: [field; 4];
+    wit quotient_comp: [field; 4];
+    wit remainder: [field; 4];
+    wit remainder_comp: [field; 4];
+    wit abs_remainder: [field; 4];
+    wit abs_c: [field; 4];
+    wit max_abs_c_or_1: [field; 4];
+    aux c_times_quotient: [field; 8];
+    wit carry: [bool; 8];
+    wit b_msb: bool;
+    wit c_msb: bool;
+    wit rem_msb: bool;
+    aux quot_msb: bool;
+    wit b_neg: bool;
+    wit c_neg: bool;
+    wit rem_neg: bool;
+    wit is_overflow: bool;
+    wit b_neg_not_overflow: bool;
+    wit b_not_neg_not_overflow: bool;
+    wit is_real_not_word: bool;
+    wit abs_c_alu_event: bool;
+    wit abs_rem_alu_event: bool;
+    wit remainder_check_multiplicity: bool;
+
+    // IsZeroWord(c), IsEqualWord(b, MIN), IsEqualWord(c, -1), in that order.
+    // The same equality gadget cells are used for word and non-word calls.
+    aux zero_inverse: [field; 12];
+    aux zero_limb_result: [field; 12];
+    aux zero_lower_half: [field; 3];
+    aux zero_upper_half: [field; 3];
+    aux zero_word_result: [field; 3];
+
+    // Two independent MulGadget instances, lower then upper.
+    aux mul_b_lower_byte: [field; 8];
+    aux mul_c_lower_byte: [field; 8];
+    aux mul_b_msb: [bool; 2];
+    aux mul_c_msb: [bool; 2];
+    aux mul_product_msb: [bool; 2];
+    aux mul_b_sign_extend: [bool; 2];
+    aux mul_c_sign_extend: [bool; 2];
+    aux mul_product: [field; 32];
+    aux mul_carry: [field; 32];
+
+    // AddGadget stores the sum, not the carry expressions.
+    aux c_neg_value: [field; 4];
+    aux rem_neg_value: [field; 4];
+    aux lt_u16_flags: [bool; 4];
+    aux lt_not_eq_inv: field;
+    aux lt_comparison_limbs: [field; 2];
+    aux lt_bit: bool;
+
+    gen {
+        assume(is_div + is_divu + is_rem + is_remu + is_divw + is_remw + is_divuw + is_remuw == 1);
+        // generate_main pads with a disabled DIVU lane for 0 / 1.
+        assume(is_real || is_divu);
+        for i in 0..4 {
+            let pad_c = 0;
+            if i == 0 { pad_c = 1; }
+            assume(is_real || (b_raw[i] == 0 && c_raw[i] == pad_c));
+        }
+        let signed_word = is_divw || is_remw;
+        let unsigned_word = is_divuw || is_remuw;
+        let word_op = signed_word || unsigned_word;
+        let signed_op = is_div || is_rem || signed_word;
+        is_real_not_word = is_real && !word_op;
+
+        let width = TWO64;
+        if word_op { width = W*W; }
+        let bw = (b_raw[0] + W*b_raw[1] + W*W*b_raw[2] + W*W*W*b_raw[3]) % width;
+        let cw = (c_raw[0] + W*c_raw[1] + W*W*c_raw[2] + W*W*W*c_raw[3]) % width;
+        b_msb = bw / (width/2);
+        c_msb = cw / (width/2);
+        b_neg = signed_op && b_msb;
+        c_neg = signed_op && c_msb;
+        let bv = bw;
+        let cv = cw;
+        if b_neg { bv = bw - width; }
+        if c_neg { cv = cw - width; }
+        let b_mag = bv;
+        let c_mag = cv;
+        if b_neg { b_mag = -bv; }
+        if c_neg { c_mag = -cv; }
+        is_overflow = signed_op && bv == -(width/2) && cv == -1;
+        b_neg_not_overflow = b_neg && !is_overflow;
+        b_not_neg_not_overflow = !b_neg && !is_overflow;
+
+        // get_quotient_and_remainder: Rust signed division truncates toward zero.
+        let qw = width-1;
+        let rw = bw;
+        if is_overflow {
+            qw = bw;
+            rw = 0;
+        } else if cw != 0 {
+            qw = b_mag / c_mag;
+            rw = b_mag % c_mag;
+            if b_neg != c_neg { qw = -qw; }
+            if b_neg { rw = -rw; }
+            qw = qw % width;
+            rw = rw % width;
+        }
+        rem_msb = rw / (width/2);
+        quot_msb = 0;
+        if word_op { quot_msb = qw / (width/2); }
+        rem_neg = signed_op && rem_msb;
+        let q_trace = qw;
+        let r_trace = rw;
+        if word_op && quot_msb { q_trace = qw + TWO64 - width; }
+        if word_op && rem_msb { r_trace = rw + TWO64 - width; }
+        let q_comp = q_trace;
+        let r_comp = r_trace;
+        if unsigned_word { q_comp = qw; r_comp = rw; }
+        let out = q_trace;
+        if is_rem || is_remu || is_remw || is_remuw { out = r_trace; }
+        abs_c_alu_event = c_neg && is_real;
+        abs_rem_alu_event = rem_neg && is_real;
+        let r_mag = r_comp;
+        if rem_neg { r_mag = TWO64-r_comp; }
+        let bound = c_mag;
+        if cw == 0 { bound = 1; }
+        remainder_check_multiplicity = is_real && cw != 0;
+
+        let place = 1;
+        let c_add = 0;
+        let rem_add = 0;
+        if abs_c_alu_event { c_add = ((cv % TWO64) + c_mag) % TWO64; }
+        if abs_rem_alu_event { rem_add = (r_trace + r_mag) % TWO64; }
+        for i in 0..4 {
+            b[i] = (bv % TWO64) / place % W;
+            c[i] = (cv % TWO64) / place % W;
+            a[i] = out / place % W;
+            quotient[i] = q_trace / place % W;
+            quotient_comp[i] = q_comp / place % W;
+            remainder[i] = r_trace / place % W;
+            remainder_comp[i] = r_comp / place % W;
+            abs_c[i] = c_mag / place % W;
+            abs_remainder[i] = r_mag / place % W;
+            max_abs_c_or_1[i] = bound / place % W;
+            c_neg_value[i] = c_add / place % W;
+            rem_neg_value[i] = rem_add / place % W;
+            place = place*W;
+        }
+
+        // IsZeroWord::populate (including on the padding divisor).
+        // The two IsEqualWord instances are only populated on event lanes.
+        for k in 0..3 {
+            zero_lower_half[k] = 0;
+            zero_upper_half[k] = 0;
+            zero_word_result[k] = 0;
+            for i in 0..4 {
+                let j = 4*k+i;
+                zero_limb_result[j] = 0;
+                zero_inverse[j] = 0;
+                if k == 0 || is_real {
+                    let diff = c[i];
+                    if k == 1 {
+                        diff = b[i];
+                        if !word_op && i == 3 { diff = b[i] - W/2; }
+                        if word_op && i == 1 { diff = b[i] - W/2; }
+                    }
+                    if k == 2 { diff = c[i] - (W-1); }
+                    if k != 0 && word_op && i >= 2 { diff = mod_p(0); }
+                    if diff == 0 { zero_limb_result[j] = 1; }
+                    else { zero_inverse[j] = inv(diff); }
+                }
+            }
+            if k == 0 || is_real {
+                zero_lower_half[k] = zero_limb_result[4*k]*zero_limb_result[4*k+1];
+                zero_upper_half[k] = zero_limb_result[4*k+2]*zero_limb_result[4*k+3];
+                zero_word_result[k] = zero_lower_half[k]*zero_upper_half[k];
+            }
+        }
+
+        // Native wide product in traces.rs, separate from MulGadget::populate.
+        let qv = q_comp;
+        if signed_op && q_comp >= TWO64/2 { qv = q_comp-TWO64; }
+        let wide = qv*cv;
+        place = 1;
+        let carry_in = 0;
+        for i in 0..8 {
+            c_times_quotient[i] = wide / place % W;
+            let r_limb = (W-1)*int(rem_neg);
+            if i < 4 { r_limb = int(remainder_comp[i]); }
+            carry[i] = (int(c_times_quotient[i])+r_limb+carry_in) / W;
+            carry_in = int(carry[i]);
+            place = place*W;
+        }
+
+        for k in 0..2 {
+            let enabled = is_real;
+            if k == 1 { enabled = is_real_not_word; }
+            mul_b_msb[k] = 0;
+            mul_c_msb[k] = 0;
+            mul_product_msb[k] = 0;
+            mul_b_sign_extend[k] = 0;
+            mul_c_sign_extend[k] = 0;
+            if enabled {
+                mul_b_msb[k] = q_comp / (TWO64/2);
+                mul_c_msb[k] = (cv % TWO64) / (TWO64/2);
+                mul_b_sign_extend[k] = k == 1 && signed_op && mul_b_msb[k];
+                mul_c_sign_extend[k] = k == 1 && signed_op && mul_c_msb[k];
+            }
+            for i in 0..4 {
+                mul_b_lower_byte[4*k+i] = 0;
+                mul_c_lower_byte[4*k+i] = 0;
+                if enabled {
+                    mul_b_lower_byte[4*k+i] = int(quotient_comp[i]) % B;
+                    mul_c_lower_byte[4*k+i] = int(c[i]) % B;
+                }
+            }
+            let last = 0;
+            for i in 0..16 {
+                let j = 16*k+i;
+                mul_product[j] = 0;
+                mul_carry[j] = 0;
+                if enabled {
+                    let m = last;
+                    for h in 0..16 {
+                        if h <= i {
+                            let x = (B-1)*int(mul_b_sign_extend[k]);
+                            let y = (B-1)*int(mul_c_sign_extend[k]);
+                            if h < 8 {
+                                x = int(quotient_comp[h/2]) % B;
+                                if h%2 == 1 { x = int(quotient_comp[h/2]) / B; }
+                            }
+                            if i-h < 8 {
+                                y = int(c[(i-h)/2]) % B;
+                                if (i-h)%2 == 1 { y = int(c[(i-h)/2]) / B; }
+                            }
+                            m = m + x*y;
+                        }
+                    }
+                    mul_product[j] = m % B;
+                    mul_carry[j] = m / B;
+                    last = int(mul_carry[j]);
+                }
+            }
+        }
+
+        lt_bit = remainder_check_multiplicity;
+        lt_not_eq_inv = 0;
+        lt_comparison_limbs[0] = 0;
+        lt_comparison_limbs[1] = 0;
+        let found = false;
+        for j in 0..4 {
+            let i = 3-j;
+            lt_u16_flags[i] = 0;
+            if remainder_check_multiplicity && !found && abs_remainder[i] != max_abs_c_or_1[i] {
+                lt_u16_flags[i] = 1;
+                lt_comparison_limbs[0] = abs_remainder[i];
+                lt_comparison_limbs[1] = max_abs_c_or_1[i];
+                lt_not_eq_inv = inv(abs_remainder[i] - max_abs_c_or_1[i]);
+                found = true;
+            }
+        }
+    }
+
+    constraints {
+        let word_op = is_divw + is_remw + is_divuw + is_remuw;
+        let unsigned_word = is_divuw + is_remuw;
+        let signed_word = is_divw + is_remw;
+        let signed_type = is_div + is_rem + is_divw + is_remw;
+        let div_op = is_div + is_divu + is_divw + is_divuw;
+        let rem_op = is_rem + is_remu + is_remw + is_remuw;
+        // Unconditional: padding has is_divu = 1, not zero opcode flags.
+        assert_eq(div_op + rem_op, 1);
+        assert_eq(is_real_not_word, is_real*(1-word_op));
+        assert_eq(b_neg, b_msb*signed_type);
+        assert_eq(c_neg, c_msb*signed_type);
+        assert_eq(rem_neg, rem_msb*signed_type);
+        for i in 0..2 {
+            assert_eq(b_raw[i], b[i]);
+            assert_eq(c_raw[i], c[i]);
+            assert_eq(quotient_comp[i], quotient[i]);
+            assert_eq(remainder_comp[i], remainder[i]);
+        }
+        for i in 2..4 {
+            assert_eq(b[i], mod_p(b_raw[i]*(1-word_op) + b_neg*word_op*(W-1)));
+            assert_eq(c[i], mod_p(c_raw[i]*(1-word_op) + c_neg*word_op*(W-1)));
+            when unsigned_word {
+                assert_zero(quotient_comp[i]);
+                assert_zero(remainder_comp[i]);
+            }
+            when signed_word {
+                assert_eq(quotient_comp[i], quot_msb*(W-1));
+                assert_eq(remainder_comp[i], rem_msb*(W-1));
+            }
+            when word_op {
+                assert_eq(quotient[i], quot_msb*(W-1));
+                assert_eq(remainder[i], rem_msb*(W-1));
+            }
+            when 1-word_op {
+                assert_eq(quotient_comp[i], quotient[i]);
+                assert_eq(remainder_comp[i], remainder[i]);
+            }
+        }
+
+        // MulGadget::eval: lower MUL, upper MULH/MULHU (only non-word).
+        for k in 0..2 {
+            let enabled = is_real;
+            let is_mul = is_real;
+            let is_mulh = 0;
+            let is_mulhu = 0;
+            if k == 1 {
+                enabled = is_real_not_word;
+                is_mul = 0;
+                is_mulh = is_div + is_rem;
+                is_mulhu = is_divu + is_remu;
+            }
+            assert_bool(enabled);
+            assert_bool(is_mul);
+            assert_bool(is_mulh);
+            assert_bool(is_mulhu);
+            assert_bool(is_mul + is_mulh + is_mulhu);
+            // The product_msb column is boolean; its lookup is disabled (is_mulw = 0).
+            let b_ext = mul_product;
+            let c_ext = mul_product;
+            for i in 0..4 {
+                b_ext[2*i] = mul_b_lower_byte[4*k+i];
+                b_ext[2*i+1] = (quotient_comp[i] - b_ext[2*i])*inv(B);
+                c_ext[2*i] = mul_c_lower_byte[4*k+i];
+                c_ext[2*i+1] = (c[i] - c_ext[2*i])*inv(B);
+                when enabled {
+                    lookup U8Range(b_ext[2*i], b_ext[2*i+1]);
+                    lookup U8Range(c_ext[2*i], c_ext[2*i+1]);
+                }
+            }
+            when enabled {
+                lookup ByteMSB(mul_b_msb[k], b_ext[7]);
+                lookup ByteMSB(mul_c_msb[k], c_ext[7]);
+            }
+            assert_eq(mul_b_sign_extend[k], is_mulh*mul_b_msb[k]);
+            assert_eq(mul_c_sign_extend[k], is_mulh*mul_c_msb[k]);
+            for i in 8..16 {
+                b_ext[i] = (B-1)*mul_b_sign_extend[k];
+                c_ext[i] = (B-1)*mul_c_sign_extend[k];
+            }
+            for i in 0..16 {
+                let j = 16*k+i;
+                let m: field = 0;
+                for h in 0..16 {
+                    if h <= i { m = m + b_ext[h]*c_ext[i-h]; }
+                }
+                let carried = m - B*mul_carry[j];
+                if i > 0 { carried = carried + mul_carry[j-1]; }
+                when enabled { assert_eq(mul_product[j], carried); }
+            }
+            for i in 0..4 {
+                let a_lower = mul_product[16*k+2*i] + B*mul_product[16*k+2*i+1];
+                let a_upper = mul_product[16*k+8+2*i] + B*mul_product[16*k+9+2*i];
+                when is_mul { assert_eq(c_times_quotient[4*k+i], a_lower); }
+                when is_mulh + is_mulhu { assert_eq(c_times_quotient[4*k+i], a_upper); }
+            }
+            when mul_b_sign_extend[k] { assert_eq(mul_b_msb[k], 1); }
+            when mul_c_sign_extend[k] { assert_eq(mul_c_msb[k], 1); }
+            when enabled {
+                for i in 0..16 { lookup U16Range(mul_carry[16*k+i]); }
+                for i in 0..8 { lookup U8Range(mul_product[16*k+2*i], mul_product[16*k+2*i+1]); }
+            }
+        }
+
+        // IsEqualWord and IsZeroWord. Do not replace the limb inverses or
+        // force them to zero when their corresponding difference is zero.
+        for k in 0..3 {
+            for call in 0..2 {
+                // call=0: full word, call=1: truncated word for *W overflow.
+                if k != 0 || call == 0 {
+                    let enabled = int(is_real);
+                    if k != 0 {
+                        enabled = int(is_real_not_word);
+                        if call == 1 { enabled = word_op; }
+                    }
+                    assert_bool(enabled);
+                    when enabled {
+                        for i in 0..4 {
+                            let diff = c[i];
+                            if k == 1 {
+                                diff = b[i];
+                                if call == 0 && i == 3 { diff = b[i] - W/2; }
+                                if call == 1 && i == 1 { diff = b[i] - W/2; }
+                                if call == 1 && i >= 2 { diff = mod_p(0); }
+                            }
+                            if k == 2 {
+                                diff = c[i] - (W-1);
+                                if call == 1 && i >= 2 { diff = mod_p(0); }
+                            }
+                            let j = 4*k+i;
+                            assert_eq(mod_p(1) - zero_inverse[j]*diff, zero_limb_result[j]);
+                            assert_bool(zero_limb_result[j]);
+                            when zero_limb_result[j] { assert_zero(diff); }
+                        }
+                        assert_bool(zero_lower_half[k]);
+                        assert_bool(zero_upper_half[k]);
+                        assert_bool(zero_word_result[k]);
+                        assert_eq(zero_lower_half[k], zero_limb_result[4*k]*zero_limb_result[4*k+1]);
+                        assert_eq(zero_upper_half[k], zero_limb_result[4*k+2]*zero_limb_result[4*k+3]);
+                        assert_eq(zero_word_result[k], zero_lower_half[k]*zero_upper_half[k]);
+                    }
+                }
+            }
+        }
+        let is_c_0 = zero_word_result[0];
+        assert_eq(is_overflow, zero_word_result[1]*zero_word_result[2]*signed_type);
+        assert_eq(b_neg_not_overflow, b_neg*(1-is_overflow));
+        assert_eq(b_not_neg_not_overflow, (1-b_neg)*(1-is_overflow));
+        for i in 0..4 {
+            when is_overflow {
+                assert_eq(quotient[i], b[i]);
+                assert_zero(remainder[i]);
+            }
+        }
+
+        // The comparison to b is gated by !is_overflow, NOT by is_real.
+        for i in 0..8 {
+            let total = c_times_quotient[i] - W*carry[i];
+            if i < 4 { total = total + remainder_comp[i]; }
+            else { total = total + (W-1)*rem_neg; }
+            if i > 0 { total = total + carry[i-1]; }
+            when !is_overflow {
+                if i < 4 { assert_eq(b[i], total); }
+                else { assert_eq((W-1)*b_neg, total); }
+            }
+            when is_real { lookup U16Range(total); }
+        }
+        for i in 0..4 {
+            when div_op { assert_eq(quotient[i], a[i]); }
+            when rem_op { assert_eq(remainder[i], a[i]); }
+        }
+        when rem_neg { assert_eq(b_neg, 1); }
+        let rem_sum = remainder[0]+remainder[1]+remainder[2]+remainder[3];
+        when rem_sum { when !rem_neg { assert_zero(b_neg); } }
+        when is_c_0 {
+            for i in 0..4 {
+                assert_eq(quotient[i], W-1);
+                assert_eq(remainder_comp[i], b[i]);
+            }
+        }
+
+        assert_eq(remainder_check_multiplicity, (mod_p(1)-is_c_0)*is_real);
+        assert_eq(abs_c_alu_event, c_neg*is_real);
+        assert_eq(abs_rem_alu_event, rem_neg*is_real);
+        let c_carry: field = 0;
+        let rem_carry: field = 0;
+        let add_chip_c_carry: field = 0;
+        let add_chip_rem_carry: field = 0;
+        for i in 0..4 {
+            when !c_neg { assert_eq(c[i], abs_c[i]); }
+            when !rem_neg { assert_eq(remainder_comp[i], abs_remainder[i]); }
+            let one_limb = 0;
+            if i == 0 { one_limb = 1; }
+            assert_eq(max_abs_c_or_1[i], is_c_0*one_limb + (1-is_c_0)*abs_c[i]);
+
+            // AddGadget::eval on the two local value columns (carry expressions).
+            c_carry = (c[i]+abs_c[i]-c_neg_value[i]+c_carry)*inv(W);
+            rem_carry = (remainder_comp[i]+abs_remainder[i]-rem_neg_value[i]+rem_carry)*inv(W);
+            when abs_c_alu_event {
+                assert_bool(c_carry);
+                lookup U16Range(c_neg_value[i]);
+                assert_zero(c_neg_value[i]);
+            }
+            when abs_rem_alu_event {
+                assert_bool(rem_carry);
+                lookup U16Range(rem_neg_value[i]);
+                assert_zero(rem_neg_value[i]);
+            }
+            // Specialize the matching AddChip::eval to the looked-up tuple
+            // (ADD, zero, operand, abs_operand). It has no other live
+            // witness after matching the tuple. The remainder request
+            // uses remainder, NOT remainder_comp.
+            add_chip_c_carry = (c[i]+abs_c[i]+add_chip_c_carry)*inv(W);
+            add_chip_rem_carry = (remainder[i]+abs_remainder[i]+add_chip_rem_carry)*inv(W);
+            when abs_c_alu_event {
+                assert_bool(add_chip_c_carry);
+                lookup U16Range(0);
+            }
+            when abs_rem_alu_event {
+                assert_bool(add_chip_rem_carry);
+                lookup U16Range(0);
+            }
+            when is_real {
+                lookup U16Range(abs_c[i]);
+                lookup U16Range(abs_remainder[i]);
+            }
+        }
+
+        // LtWordU16Gadget::eval: is_real here is the remainder multiplicity.
+        let visited: field = 0;
+        let selected_b: field = 0;
+        let selected_c: field = 0;
+        for j in 0..4 {
+            let i = 3-j;
+            visited = visited + lt_u16_flags[i];
+            when mod_p(remainder_check_multiplicity)-visited {
+                assert_eq(abs_remainder[i], max_abs_c_or_1[i]);
+            }
+            selected_b = selected_b + abs_remainder[i]*lt_u16_flags[i];
+            selected_c = selected_c + max_abs_c_or_1[i]*lt_u16_flags[i];
+        }
+        assert_bool(visited);
+        assert_eq(selected_b, lt_comparison_limbs[0]);
+        assert_eq(selected_c, lt_comparison_limbs[1]);
+        let lt_diff = lt_comparison_limbs[0]-lt_comparison_limbs[1];
+        when visited { assert_eq(lt_not_eq_inv*lt_diff, remainder_check_multiplicity); }
+        when remainder_check_multiplicity {
+            lookup U16Range(lt_diff + W*lt_bit);
+            assert_eq(lt_bit, 1);
+        }
+
+        when is_real_not_word {
+            lookup U16Range(2*b[3]-W*b_msb);
+            lookup U16Range(2*c[3]-W*c_msb);
+            lookup U16Range(2*remainder[3]-W*rem_msb);
+        }
+        when word_op {
+            lookup U16Range(2*b[1]-W*b_msb);
+            lookup U16Range(2*c[1]-W*c_msb);
+            lookup U16Range(2*remainder[1]-W*rem_msb);
+            lookup U16Range(2*quotient[1]-W*quot_msb);
+        }
+        // Carries and all unconditionally checked flags have type bool.
+        when is_real {
+            for i in 0..4 {
+                lookup U16Range(quotient[i]);
+                lookup U16Range(remainder[i]);
+            }
+            for i in 0..8 { lookup U16Range(c_times_quotient[i]); }
+        }
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: trace; }

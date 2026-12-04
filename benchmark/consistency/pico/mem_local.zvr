@@ -1,0 +1,74 @@
+// tools/pico/vm/src/chips/chips/riscv_memory/local/{columns,constraints,traces}.rs
+// One independent datapar entry; regional and global endpoints are stubbed for row-local verification.
+field KoalaBear;
+
+public table U8Pair(lo: field, hi: field) { predicate: int(lo) < 256 && int(hi) < 256; }
+public table U16Range(x: field) { predicate: range_u16(x); }
+bus RegionalMemory(chunk: field, clk: field, addr: [field; 3], value: [field; 4]);
+bus Global(m0: field, m1: field, m2: field, m3: field, m4: field, m5: field, m6: field, m7: field, is_send: field, is_receive: field, kind: field);
+
+table MemoryLocal {
+    rows: 1;
+    observe_when: is_real;
+    pub is_real: bool;
+    pub addr: [u16; 3];
+    pub initial_chunk: field;
+    pub initial_clk: field;
+    pub final_chunk: field;
+    pub final_clk: field;
+    pub initial_value: [u16; 4];
+    pub final_value: [u16; 4];
+    pub memory_kind: field;
+    wit initial_lower: field;
+    wit initial_upper: field;
+    wit final_lower: field;
+    wit final_upper: field;
+
+    gen {
+        if is_real == 0 {
+            assume(initial_chunk == 0 && initial_clk == 0 && final_chunk == 0 && final_clk == 0);
+            for i in 0..3 { assume(addr[i] == 0); }
+            for i in 0..4 { assume(initial_value[i] == 0 && final_value[i] == 0); }
+        }
+        initial_lower = int(initial_value[2]) % 256;
+        initial_upper = int(initial_value[2]) / 256;
+        final_lower = int(final_value[2]) % 256;
+        final_upper = int(final_value[2]) / 256;
+    }
+
+    constraints {
+        assert_bool(is_real);
+        let m = mod_p(int(is_real));
+        assert_eq(m*m*m, m*m*m);
+        let a: [field; 3] = addr;
+        let v0: [field; 4] = initial_value;
+        let v1: [field; 4] = final_value;
+        receive RegionalMemory(initial_chunk, initial_clk, a, v0; m);
+        send RegionalMemory(final_chunk, final_clk, a, v1; m);
+        send RegionalMemory(initial_chunk, initial_clk, a, v0; m);
+        receive RegionalMemory(final_chunk, final_clk, a, v1; m);
+
+        when is_real {
+            assert_eq(v0[2], initial_lower + 256 * initial_upper);
+            assert_eq(v1[2], final_lower + 256 * final_upper);
+            lookup U8Pair(initial_lower, initial_upper);
+            lookup U8Pair(final_lower, final_upper);
+            for i in 0..4 { lookup U16Range(v0[i]); lookup U16Range(v1[i]); }
+            for i in 0..3 { lookup U16Range(a[i]); }
+        }
+        send Global(initial_chunk, initial_clk, a[0], a[1], a[2],
+                    v0[0] + 65536*initial_lower, v0[1] + 65536*initial_upper, v0[3],
+                    0, 1, memory_kind; m);
+        send Global(final_chunk, final_clk, a[0], a[1], a[2],
+                    v1[0] + 65536*final_lower, v1[1] + 65536*final_upper, v1[3],
+                    1, 0, memory_kind; m);
+        receive Global(initial_chunk, initial_clk, a[0], a[1], a[2],
+                       v0[0] + 65536*initial_lower, v0[1] + 65536*initial_upper, v0[3],
+                       0, 1, memory_kind; m);
+        receive Global(final_chunk, final_clk, a[0], a[1], a[2],
+                       v1[0] + 65536*final_lower, v1[1] + 65536*final_upper, v1[3],
+                       1, 0, memory_kind; m);
+    }
+}
+
+verify { mode: both; solver: z3_nia; scope: row; }

@@ -1,0 +1,196 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/store_fp_fp.rs
+
+field M31;
+
+const RET_OPCODE: field = 11;
+const STORE_ADD_FP_FP: field = 0;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table StoreFpFp {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub off0: field;
+    pub off1: field;
+    pub off2: field;
+    pub op0_prev_clock: field;
+    pub op0_val: field;
+    pub op1_prev_clock: field;
+    pub op1_val: field;
+    pub dst_prev_clock: field;
+    pub dst_prev_val: field;
+
+    pub opcode_word: field;
+
+    wit op1_inv: field;
+    wit dst_val: field;
+    wit opcode_flag_0: field;
+    wit opcode_flag_1: field;
+    wit prod: field;
+    wit div: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_op0_addr: field;
+    aux out_op0_clk: field;
+    aux out_op0_v0: field;
+    aux out_op0_v1: field;
+    aux out_op0_v2: field;
+    aux out_op0_v3: field;
+
+    aux out_op1_addr: field;
+    aux out_op1_clk: field;
+    aux out_op1_v0: field;
+    aux out_op1_v1: field;
+    aux out_op1_v2: field;
+    aux out_op1_v3: field;
+
+    aux out_dst_addr: field;
+    aux out_dst_clk: field;
+    aux out_dst_v0: field;
+    aux out_dst_v1: field;
+    aux out_dst_v2: field;
+    aux out_dst_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - op0_prev_clock - active) < 1048576);
+        assume(int(clock - op1_prev_clock - active) < 1048576);
+        assume(int(clock - dst_prev_clock - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && off0 == 0 && off1 == 0);
+            assume(off2 == 0 && op0_prev_clock == 0 && op0_val == 0);
+            assume(op1_prev_clock == 0 && op1_val == 0 && dst_prev_clock == 0);
+            assume(dst_prev_val == 0 && opcode_word == RET_OPCODE);
+        }
+        if enabler == 1 {
+            assume(opcode_word == STORE_ADD_FP_FP || opcode_word == STORE_ADD_FP_FP + 1 || opcode_word == STORE_ADD_FP_FP + 2 || opcode_word == STORE_ADD_FP_FP + 3);
+        }
+
+        let flag: int = int(opcode_word) - int(STORE_ADD_FP_FP);
+        if opcode_word == RET_OPCODE { flag = 0; }
+        let is_div: bool = flag == 3;
+        if enabler == 1 && is_div && op1_val == 0 { reject(); }
+        opcode_flag_0 = mod_p(flag / 2);
+        opcode_flag_1 = mod_p(flag % 2);
+        op1_inv = inv(op1_val);
+        prod = op0_val * op1_val;
+        div = op0_val * op1_inv;
+        if flag == 1 {
+            dst_val = op0_val - op1_val;
+        } else if flag == 2 {
+            dst_val = prod;
+        } else if is_div {
+            dst_val = div;
+        } else {
+            dst_val = op0_val + op1_val;
+        }
+
+        // Populate the boundary sinks from the component sends.
+        let opcode_id: field = STORE_ADD_FP_FP + 2 * opcode_flag_0 + opcode_flag_1;
+        out_next_pc = pc + 1;
+        out_next_fp = fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = opcode_id;
+        out_inst_v1 = off0;
+        out_inst_v2 = off1;
+        out_inst_v3 = off2;
+
+        out_op0_addr = fp + off0;
+        out_op0_clk = clock;
+        out_op0_v0 = op0_val;
+        out_op0_v1 = 0;
+        out_op0_v2 = 0;
+        out_op0_v3 = 0;
+
+        out_op1_addr = fp + off1;
+        out_op1_clk = clock;
+        out_op1_v0 = op1_val;
+        out_op1_v1 = 0;
+        out_op1_v2 = 0;
+        out_op1_v3 = 0;
+
+        out_dst_addr = fp + off2;
+        out_dst_clk = clock;
+        out_dst_v0 = dst_val;
+        out_dst_v1 = 0;
+        out_dst_v2 = 0;
+        out_dst_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        assert_zero(active * (1 - active));
+        assert_zero(opcode_flag_0 * (1 - opcode_flag_0));
+        assert_zero(opcode_flag_1 * (1 - opcode_flag_1));
+        assert_zero(prod - op0_val * op1_val);
+        assert_zero(op1_val * (op1_inv * op1_val - 1));
+        assert_zero(op1_inv * (op1_inv * op1_val - 1));
+        assert_zero(div - op0_val * op1_inv);
+        let is_add: field = (1 - opcode_flag_0) * (1 - opcode_flag_1);
+        let is_sub: field = (1 - opcode_flag_0) * opcode_flag_1;
+        let is_mul: field = opcode_flag_0 * (1 - opcode_flag_1);
+        let is_div: field = opcode_flag_0 * opcode_flag_1;
+        let opcode_id: field = STORE_ADD_FP_FP + 2 * opcode_flag_0 + opcode_flag_1;
+        let res: field = is_add * (op0_val + op1_val) + is_sub * (op0_val - op1_val)
+            + is_mul * prod + is_div * div;
+        assert_zero(dst_val - res);
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(pc + 1, fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, opcode_id, off0, off1, off2; active);
+        send MemoryBus(pc, clock, opcode_id, off0, off1, off2; active);
+        receive MemoryBus(fp + off0, op0_prev_clock, op0_val, 0, 0, 0; active);
+        send MemoryBus(fp + off0, clock, op0_val, 0, 0, 0; active);
+        receive MemoryBus(fp + off1, op1_prev_clock, op1_val, 0, 0, 0; active);
+        send MemoryBus(fp + off1, clock, op1_val, 0, 0, 0; active);
+        receive MemoryBus(fp + off2, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        send MemoryBus(fp + off2, clock, dst_val, 0, 0, 0; active);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - op0_prev_clock - active);
+        lookup RangeCheck20(clock - op1_prev_clock - active);
+        lookup RangeCheck20(clock - dst_prev_clock - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, opcode_word, off0, off1, off2; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp + off0, op0_prev_clock, op0_val, 0, 0, 0; active);
+        receive MemoryBus(out_op0_addr, out_op0_clk, out_op0_v0, out_op0_v1, out_op0_v2, out_op0_v3; active);
+        send MemoryBus(fp + off1, op1_prev_clock, op1_val, 0, 0, 0; active);
+        receive MemoryBus(out_op1_addr, out_op1_clk, out_op1_v0, out_op1_v1, out_op1_v2, out_op1_v3; active);
+        send MemoryBus(fp + off2, dst_prev_clock, dst_prev_val, 0, 0, 0; active);
+        receive MemoryBus(out_dst_addr, out_dst_clk, out_dst_v0, out_dst_v1, out_dst_v2, out_dst_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

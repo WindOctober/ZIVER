@@ -1,0 +1,79 @@
+// SP1 (Kalos-03): MemoryGlobalInit missing strict address ordering allows duplicate initializations.
+// Expected: INCONSISTENT (under)
+
+field BabyBear;
+
+bus MemoryBus(ts: field, addr: field, val: field);
+
+// Generator-only handoff of global init rows to unordered boundary receivers.
+map init_rows: (ts: int, key: int) -> field { init: zero; }
+
+table MemoryGlobalInit {
+    rows: 2;
+    pub is_real: bool;
+    pub init_addr: field;
+    pub init_val: field;
+    wit addr: field;
+    wit val: field;
+
+    gen {
+        addr = init_addr;
+        val = init_val;
+        if !is_first && is_real == 1 && prev(is_real) == 1 {
+            if int(addr) <= int(prev(addr)) {
+                reject();
+            }
+        }
+        let base: int = 0;
+        if !is_first {
+            base = 3;
+        }
+        init_rows[base] = (0, mod_p(int(is_real)));
+        init_rows[base + 1] = (0, addr);
+        init_rows[base + 2] = (0, val);
+    }
+
+    constraints {
+        assert_eq(addr, init_addr);
+        assert_eq(val, init_val);
+        when !is_first && is_real == 1 && prev(is_real) == 1 {
+            // Weak non-strict ordering allows duplicate initializations.
+            assert(int(prev(addr)) <= int(addr));
+        }
+        send MemoryBus(0, addr, val; is_real);
+    }
+}
+
+boundary {
+    aux addr: [field; 2];
+    aux val: [field; 2];
+    aux is_active: [bool; 2];
+
+    gen {
+        for i in 0..2 {
+            let (t0, act) = init_rows[3 * i];
+            let (t1, a) = init_rows[3 * i + 1];
+            let (t2, v) = init_rows[3 * i + 2];
+            if act == 1 {
+                is_active[i] = 1;
+            } else {
+                is_active[i] = 0;
+            }
+            addr[i] = a;
+            val[i] = v;
+        }
+    }
+
+    constraints {
+        for i in 0..2 {
+            assert_bool(is_active[i]);
+            receive MemoryBus(0, addr[i], val[i]; is_active[i]);
+        }
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}

@@ -1,0 +1,114 @@
+// tools/cairo-m/crates/prover/src/components/opcodes/jnz_fp_imm.rs
+
+field M31;
+
+const JNZ_FP_IMM: field = 14;
+
+public table RangeCheck20(x: field) { predicate: int(x) < 1048576; }
+bus Registers(pc: field, fp: field, clock: field);
+bus MemoryBus(addr: field, clock: field, v0: field, v1: field, v2: field, v3: field);
+
+table JnzFpImm {
+    rows: 1;
+    observe_when: enabler;
+    pub enabler: bool;
+    pub pc: field;
+    pub fp: field;
+    pub clock: field;
+    pub inst_prev_clock: field;
+    pub off0: field;
+    pub imm: field;
+    pub op0_prev_clock: field;
+    pub op0_val: field;
+
+    // The AIR does not pin the inverse at zero or on padding.
+    aux op0_val_inv: field;
+    wit taken: field;
+    wit pc_new: field;
+
+    // Independent sinks for the component's outgoing bus tuples.
+    aux out_next_pc: field;
+    aux out_next_fp: field;
+    aux out_next_clk: field;
+
+    aux out_inst_addr: field;
+    aux out_inst_clk: field;
+    aux out_inst_v0: field;
+    aux out_inst_v1: field;
+    aux out_inst_v2: field;
+    aux out_inst_v3: field;
+
+    aux out_op0_addr: field;
+    aux out_op0_clk: field;
+    aux out_op0_v0: field;
+    aux out_op0_v1: field;
+    aux out_op0_v2: field;
+    aux out_op0_v3: field;
+
+    gen {
+        // The single-component boundary supplies in-range clock gaps.
+        let active: field = mod_p(int(enabler));
+        assume(int(clock - inst_prev_clock - active) < 1048576);
+        assume(int(clock - op0_prev_clock - active) < 1048576);
+
+        if enabler == 0 {
+            assume(pc == 0 && fp == 0 && clock == 0);
+            assume(inst_prev_clock == 0 && off0 == 0 && imm == 0);
+            assume(op0_prev_clock == 0 && op0_val == 0);
+        }
+
+        op0_val_inv = inv(op0_val);
+        taken = mod_p(int(op0_val != 0));
+        pc_new = pc + 1 + taken * (imm - 1);
+
+        // Populate the boundary sinks from the component sends.
+        out_next_pc = pc_new;
+        out_next_fp = fp;
+        out_next_clk = clock + 1;
+
+        out_inst_addr = pc;
+        out_inst_clk = clock;
+        out_inst_v0 = JNZ_FP_IMM;
+        out_inst_v1 = off0;
+        out_inst_v2 = imm;
+        out_inst_v3 = 0;
+
+        out_op0_addr = fp + off0;
+        out_op0_clk = clock;
+        out_op0_v0 = op0_val;
+        out_op0_v1 = 0;
+        out_op0_v2 = 0;
+        out_op0_v3 = 0;
+    }
+
+    constraints {
+        let active: field = mod_p(int(enabler));
+        assert_zero(active * (1 - active));
+        assert_zero(active * op0_val * (taken - 1));
+        assert_zero(active * (taken - op0_val * op0_val_inv));
+        assert_zero(active * (pc_new - pc - 1 - taken * (imm - 1)));
+
+        receive Registers(pc, fp, clock; active);
+        send Registers(pc_new, fp, clock + 1; active);
+        receive MemoryBus(pc, inst_prev_clock, JNZ_FP_IMM, off0, imm, 0; active);
+        send MemoryBus(pc, clock, JNZ_FP_IMM, off0, imm, 0; active);
+        receive MemoryBus(fp + off0, op0_prev_clock, op0_val, 0, 0, 0; active);
+        send MemoryBus(fp + off0, clock, op0_val, 0, 0, 0; active);
+        lookup RangeCheck20(clock - inst_prev_clock - active);
+        lookup RangeCheck20(clock - op0_prev_clock - active);
+
+        // The boundary supplies inputs and receives outputs in free aux sinks.
+        send Registers(pc, fp, clock; active);
+        receive Registers(out_next_pc, out_next_fp, out_next_clk; active);
+        send MemoryBus(pc, inst_prev_clock, JNZ_FP_IMM, off0, imm, 0; active);
+        receive MemoryBus(out_inst_addr, out_inst_clk, out_inst_v0, out_inst_v1, out_inst_v2, out_inst_v3; active);
+        send MemoryBus(fp + off0, op0_prev_clock, op0_val, 0, 0, 0; active);
+        receive MemoryBus(out_op0_addr, out_op0_clk, out_op0_v0, out_op0_v1, out_op0_v2, out_op0_v3; active);
+    }
+}
+
+verify {
+    mode: both;
+    solver: z3_nia;
+    scope: trace;
+}
